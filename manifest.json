@@ -1,0 +1,11 @@
+{
+  "apiVersion": 1,
+  "author": "Muse",
+  "binaryPath": "AndroidContainerPlugin.framework/AndroidContainerPlugin",
+  "details": "安卓容器插件",
+  "entryClass": "AndroidContainerPluginEntry",
+  "id": "androidcontainer",
+  "name": "安卓容器",
+  "version": "1.0.0",
+  "updateURL": "https://api.github.com/repos/RayofMoss/android-container/releases/latest"
+}
