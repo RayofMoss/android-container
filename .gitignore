@@ -1,0 +1,7 @@
+release/
+.build/
+.build-clean/
+*.gnoixplugin
+*.acpack
+Template.app/
+*.framework/
