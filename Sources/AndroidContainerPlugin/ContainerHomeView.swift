@@ -56,6 +56,12 @@ struct ContainerHomeView: View {
     @State private var showManage = false
     @State private var showAdb = false
     @State private var showModifier = false
+    @State private var showCapture = false
+    @State private var showGeekTools = false
+    @State private var showGeekLogs = false
+    @State private var showGeekFiles = false
+    @State private var showGeekPerf = false
+    @State private var showGeekNetwork = false
     @State private var showStore = false
     @State private var lockTarget: InstalledApp?
     @State private var showSettings = false
@@ -71,6 +77,13 @@ struct ContainerHomeView: View {
     @State private var runningUUIDs: Set<String> = []
     @State private var runningTimer: Timer?
     @State private var launchAlert: String?
+    @State private var launchFailureTarget: InstalledApp?
+    @State private var launchProgress: Double?
+    @State private var launchGeneration = 0
+    #if ANDROID_GEEK
+    @State private var geekToolsCollapsed =
+        PluginSettings.geekToolsCollapsed
+    #endif
     @State private var noticeText: String?
     // W10：长按反馈——当前被按下的应用（图标缩放/高亮用）与触感发生器。
     // W21：自动模板更新状态（横幅文案/进行中/本次打开已试过防重试刷屏）。
@@ -221,7 +234,7 @@ struct ContainerHomeView: View {
                             title: T("全部"),
                             selected: selectedCategoryID == nil) {
                             selectedCategoryID = nil
-                            NSLog("apkcontainer category: select name=all count=%d src=0e04bc77",
+                            NSLog("apkcontainer category: select name=all count=%d src=0a894934",
                                   registry.apps.count)
                         }
                         ForEach(homeCategories.categories) { c in
@@ -229,7 +242,7 @@ struct ContainerHomeView: View {
                                 title: c.name,
                                 selected: selectedCategoryID == c.id) {
                                 selectedCategoryID = c.id
-                                NSLog("apkcontainer category: select name=%@ count=%d src=0e04bc77",
+                                NSLog("apkcontainer category: select name=%@ count=%d src=0a894934",
                                       c.name,
                                       registry.apps.filter {
                                           homeCategories.contains(
@@ -268,13 +281,55 @@ struct ContainerHomeView: View {
                 }
 
                 #if ANDROID_GEEK
-                // w71 工具区：修改器/ADB 独立入口，与应用
-                // 网格分开，不参与分类过滤；搜索应用时隐藏。
+                // 工具区：4 列等高小卡，标题/副标题横排
+                // 单行不换行（旧 3 卡横排图标+箭头占宽，
+                // 标题被挤成竖排）。极客包未导入不显示；
+                // 搜索应用时隐藏，不参与分类过滤。
                 if query.isEmpty && editionStore.geekFeaturesVisible {
-                    HStack(spacing: 12) {
+                    // 极客工具区可收起：标题行常驻，点按
+                    // 收起/展开，状态持久记住。
+                    Button {
+                        withAnimation(
+                            .easeInOut(duration: 0.2)) {
+                            geekToolsCollapsed.toggle()
+                        }
+                        PluginSettings.geekToolsCollapsed =
+                            geekToolsCollapsed
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(T("极客工具"))
+                                .font(.subheadline
+                                    .weight(.semibold))
+                            Spacer()
+                            Image(systemName:
+                                geekToolsCollapsed
+                                ? "chevron.down"
+                                : "chevron.up")
+                                .font(.caption
+                                    .weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 8)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(
+                        geekToolsCollapsed
+                        ? T("展开极客工具")
+                        : T("收起极客工具"))
+                    if !geekToolsCollapsed {
+                    LazyVGrid(
+                        columns: Array(
+                            repeating: GridItem(
+                                .flexible(), spacing: 10),
+                            count: 4),
+                        spacing: 10
+                    ) {
                         Button { showModifier = true } label: {
                             toolCard(
                                 icon: "wrench.and.screwdriver.fill",
+                                color: .green,
                                 title: T("修改器"),
                                 sub: PluginSettings.modifierEnabled
                                     ? T("开") : T("关"))
@@ -282,13 +337,61 @@ struct ContainerHomeView: View {
                         .buttonStyle(.plain)
                         Button { showAdb = true } label: {
                             toolCard(icon: "terminal.fill",
+                                     color: .gray,
                                      title: "ADB",
                                      sub: T("终端"))
                         }
                         .buttonStyle(.plain)
+                        Button { showCapture = true } label: {
+                            toolCard(
+                                icon: "antenna.radiowaves.left.and.right",
+                                color: .blue,
+                                title: T("抓包"),
+                                sub: PluginSettings.captureEnabled
+                                    ? T("开") : T("关"))
+                        }
+                        .buttonStyle(.plain)
+                        Button { showGeekLogs = true } label: {
+                            toolCard(icon: "doc.text.fill",
+                                     color: .orange,
+                                     title: T("日志"),
+                                     sub: T("查看"))
+                        }
+                        .buttonStyle(.plain)
+                        Button { showGeekFiles = true } label: {
+                            toolCard(icon: "folder.fill",
+                                     color: .yellow,
+                                     title: T("文件"),
+                                     sub: T("管理"))
+                        }
+                        .buttonStyle(.plain)
+                        Button { showGeekPerf = true } label: {
+                            toolCard(
+                                icon: "gauge.with.dots.needle.100percent",
+                                color: .pink,
+                                title: T("性能"),
+                                sub: T("监控"))
+                        }
+                        .buttonStyle(.plain)
+                        Button { showGeekNetwork = true } label: {
+                            toolCard(icon: "wifi",
+                                     color: .blue,
+                                     title: T("网络"),
+                                     sub: T("诊断"))
+                        }
+                        .buttonStyle(.plain)
+                        Button { showGeekTools = true } label: {
+                            toolCard(
+                                icon: "square.grid.2x2.fill",
+                                color: ACTheme.accent,
+                                title: T("全部工具"),
+                                sub: T("极客"))
+                        }
+                        .buttonStyle(.plain)
                     }
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 10)
+                    .padding(.bottom, 12)
+                    }
                 }
 
                 #endif
@@ -420,6 +523,74 @@ struct ContainerHomeView: View {
             .sheet(isPresented: $showModifier) {
                 ModifierSwitchView(registry: registry)
             }
+            .sheet(isPresented: $showCapture) {
+                CaptureView(registry: registry)
+            }
+            .sheet(isPresented: $showGeekTools) {
+                NavigationStack {
+                    GeekToolsHubView(registry: registry)
+                        .toolbar {
+                            ToolbarItem(
+                                placement: .topBarTrailing) {
+                                Button(T("完成")) {
+                                    showGeekTools = false
+                                }
+                            }
+                        }
+                }
+            }
+            .sheet(isPresented: $showGeekLogs) {
+                NavigationStack {
+                    GeekLogsView(registry: registry)
+                        .toolbar {
+                            ToolbarItem(
+                                placement: .topBarTrailing) {
+                                Button(T("完成")) {
+                                    showGeekLogs = false
+                                }
+                            }
+                        }
+                }
+            }
+            .sheet(isPresented: $showGeekFiles) {
+                NavigationStack {
+                    GeekFilesView(registry: registry)
+                        .toolbar {
+                            ToolbarItem(
+                                placement: .topBarTrailing) {
+                                Button(T("完成")) {
+                                    showGeekFiles = false
+                                }
+                            }
+                        }
+                }
+            }
+            .sheet(isPresented: $showGeekPerf) {
+                NavigationStack {
+                    GeekPerfView(registry: registry)
+                        .toolbar {
+                            ToolbarItem(
+                                placement: .topBarTrailing) {
+                                Button(T("完成")) {
+                                    showGeekPerf = false
+                                }
+                            }
+                        }
+                }
+            }
+            .sheet(isPresented: $showGeekNetwork) {
+                NavigationStack {
+                    GeekNetworkView(registry: registry)
+                        .toolbar {
+                            ToolbarItem(
+                                placement: .topBarTrailing) {
+                                Button(T("完成")) {
+                                    showGeekNetwork = false
+                                }
+                            }
+                        }
+                }
+            }
             #endif
             .sheet(item: $appSettingsTarget) { app in
                 AppSettingsView(
@@ -433,6 +604,12 @@ struct ContainerHomeView: View {
                 }
             }
             .onAppear {
+                // Launch state must not survive a return to
+                // the plugin: a stale 100% progress or alert
+                // from the previous tap blocked direct entry
+                // until the plugin was left and re-entered.
+                launchProgress = nil
+                launchGeneration += 1
                 // 无密码记录的孤儿 locked 标记（旧版半锁）清理，
                 // 不锁死；有密码的正常锁不受影响。
                 AppLock.clearOrphanLocks(registry: registry)
@@ -457,6 +634,23 @@ struct ContainerHomeView: View {
                 runningTimer?.invalidate()
                 runningTimer = nil
             }
+            .overlay(alignment: .bottom) {
+                if let launchProgress {
+                    VStack(spacing: 6) {
+                        ProgressView(value: launchProgress)
+                        Text(T("正在打开")
+                             + " \(Int(launchProgress * 100))%")
+                            .font(.footnote.weight(.medium))
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.ultraThinMaterial,
+                                in: RoundedRectangle(
+                                    cornerRadius: 14))
+                    .padding(.horizontal, 36)
+                    .padding(.bottom, 28)
+                }
+            }
             .alert(T("启动不可用"),
                    isPresented: Binding(
                     get: { launchAlert != nil },
@@ -465,6 +659,41 @@ struct ContainerHomeView: View {
                 Button(T("好"), role: .cancel) {}
             } message: { text in
                 Text(text)
+            }
+            .alert(T("启动未生效"),
+                   isPresented: Binding(
+                    get: { launchFailureTarget != nil },
+                    set: { if !$0 {
+                        launchFailureTarget = nil } }),
+                   presenting: launchFailureTarget) { app in
+                Button(T("重试")) {
+                    launchFailureTarget = nil
+                    // Already opened meanwhile: dispatching
+                    // again would toggle-minimize it.
+                    if !(MultitaskLauncher.isRunning(
+                            dataUUID: app.dataUUID)
+                         && MultitaskLauncher
+                            .focusedDataUUID()
+                            == app.dataUUID) {
+                        launch(app)
+                    }
+                }
+                Button(T("经典单开")) {
+                    launchFailureTarget = nil
+                    if !(MultitaskLauncher.isRunning(
+                            dataUUID: app.dataUUID)
+                         && MultitaskLauncher
+                            .focusedDataUUID()
+                            == app.dataUUID) {
+                        launchClassicOnly(app)
+                    }
+                }
+                Button(T("取消"), role: .cancel) {
+                    launchFailureTarget = nil
+                }
+            } message: { app in
+                Text(T("《") + "\(app.label)"
+                     + T("》没打开，可重试或经典单开。"))
             }
             .sheet(item: $lockTarget) { app in
                 AppLockUnlockView(app: app, registry: registry) {
@@ -616,7 +845,7 @@ struct ContainerHomeView: View {
             if let kind = outcome.healedKind {
                 guestLog(outcome.app,
                          "template-uuid: result=healed "
-                         + "kind=\(kind) src=0e04bc77")
+                         + "kind=\(kind) src=0a894934")
             }
         }
     }
@@ -642,6 +871,9 @@ struct ContainerHomeView: View {
         guard editionStore.isReady,
               !isUpdatingTemplates else { return }
         reconcileAllUUIDs()
+        // 已装应用补图标（缺失/旧版存了 XML 解不出时从
+        // app.apk 重提，不重装、不丢数据）。
+        IconRepair.repairAll(registry: registry)
         let outdated = registry.apps.filter {
             TemplateUpdater.needsUpdate($0)
         }
@@ -696,7 +928,7 @@ struct ContainerHomeView: View {
                             self.guestLog(
                                 outcome.app,
                                 "template-uuid: result=healed "
-                                + "kind=\(kind) src=0e04bc77")
+                                + "kind=\(kind) src=0a894934")
                         }
                         self.guestLog(
                             outcome.app,
@@ -704,7 +936,7 @@ struct ContainerHomeView: View {
                             + "to=\(ApkInstaller.currentTemplateVersion) "
                             + "result=ok reason="
                             + "\(outcome.healedKind == nil ? "none" : "uuid-healed") "
-                            + "notice=0 src=0e04bc77")
+                            + "notice=0 src=0a894934")
                     }
                 } catch {
                     // Started during conversion: not a failed
@@ -754,7 +986,7 @@ struct ContainerHomeView: View {
                             + "result=fail "
                             + "reason=\(failure.reason) "
                             + "notice=\(presented && failure.key == first.key ? 1 : 0) "
-                            + "src=0e04bc77")
+                            + "src=0a894934")
                     }
                 }
             }
@@ -813,9 +1045,8 @@ struct ContainerHomeView: View {
         let app = reconciled.app
         if let kind = reconciled.healedKind {
             guestLog(app, "template-uuid: result=healed "
-                     + "kind=\(kind) src=0e04bc77")
+                     + "kind=\(kind) src=0a894934")
         }
-        registry.touchLaunched(app)
         // Launching triggers the template update first.
         // w71 root cause of the stuck/repeating prompt: on
         // failure the old code set the notice and called
@@ -835,7 +1066,7 @@ struct ContainerHomeView: View {
                     "template-update: from=\(templateFromStamp(app)) "
                     + "to=\(ApkInstaller.currentTemplateVersion) "
                     + "result=skipped reason=attempted "
-                    + "notice=0 src=0e04bc77")
+                    + "notice=0 src=0a894934")
                 launch(app, skipTemplateUpdate: true)
                 return
             }
@@ -879,7 +1110,7 @@ struct ContainerHomeView: View {
                                 + "to=\(ApkInstaller.currentTemplateVersion) "
                                 + "result=skipped "
                                 + "reason=running notice=0 "
-                                + "src=0e04bc77")
+                                + "src=0a894934")
                             self.launch(
                                 app, skipTemplateUpdate: true)
                             return
@@ -895,7 +1126,7 @@ struct ContainerHomeView: View {
                             + "to=\(ApkInstaller.currentTemplateVersion) "
                             + "result=fail reason=\(reason) "
                             + "notice=\(presented ? 1 : 0) "
-                            + "src=0e04bc77")
+                            + "src=0a894934")
                         // Presented: 好 opens the old
                         // version, 重试 re-attempts once.
                         // Suppressed: presentTemplateFailure
@@ -906,7 +1137,7 @@ struct ContainerHomeView: View {
                         self.guestLog(
                             healedApp,
                             "template-uuid: result=healed "
-                            + "kind=\(kind) src=0e04bc77")
+                            + "kind=\(kind) src=0a894934")
                     }
                     self.guestLog(
                         healedApp,
@@ -914,17 +1145,24 @@ struct ContainerHomeView: View {
                         + "to=\(ApkInstaller.currentTemplateVersion) "
                         + "result=ok reason="
                         + "\(healedKind == nil ? "none" : "uuid-healed") "
-                        + "notice=0 src=0e04bc77")
+                        + "notice=0 src=0a894934")
                     self.launch(healedApp, skipTemplateUpdate: true)
                 }
             }
             return
         }
+        // Fresh = never launched (host list may not know
+        // the container yet) or installed this process
+        // and first launch not yet verified. Captured
+        // before touchLaunched stamps it.
+        let freshInstall = app.lastLaunchedAt == nil
+            || FreshInstallTracker.contains(app.packageName)
+        registry.touchLaunched(app)
         guestLog(
             app,
             "template-update: from=\(templateFromStamp(app)) "
             + "to=\(ApkInstaller.currentTemplateVersion) "
-            + "result=current reason=none notice=0 src=0e04bc77")
+            + "result=current reason=none notice=0 src=0a894934")
         guestLog(app, ZhDescriptions.proofLine)
         // Template update in flight: container is swapping.
         guard !isUpdatingTemplates else {
@@ -953,65 +1191,287 @@ struct ContainerHomeView: View {
         let wasRunning = effMultitask
             && MultitaskLauncher.isRunning(dataUUID: app.dataUUID)
             && DirectJITService.sceneVCPIDs()[app.dataUUID] != nil
-        let requestID = UUID().uuidString
-        let jitWait = effMultitask && effJIT && bridgeAvailable && !wasRunning
-        // 只在新鲜等待启动时清交接文件：等待中重复点图标（wasRunning）
-        // 不能把正在用的 status/attached 清掉。
-        if jitWait {
-            JITAttachFile.clear(for: app)
-        }
-        LaunchDecisionFile.write(
-            multitask: effMultitask, jit: effJIT, chain: chain,
-            globalMultitask: globalMultitask, multitaskOverride: multitaskOverride,
-            globalJIT: globalJIT, jitOverride: jitOverride,
-            bridgeAvailable: bridgeAvailable, jitKeysRewritten: keys.rewritten,
-            requestID: requestID, time: Date().timeIntervalSince1970,
-            jitWait: jitWait, wasRunning: wasRunning,
-            jitKeysState: keys.state,
-            diskJITEnabled: keys.diskEnabled, diskJITNeeded: keys.diskNeeded,
-            for: app)
-        func word(_ value: Bool?) -> String {
-            value == nil ? T("跟随全局") : (value == true ? T("开") : T("关"))
-        }
-        func diskWord(_ value: Bool?) -> String {
-            value == nil ? T("无") : (value == true ? T("开") : T("关"))
-        }
-        NSLog("androidcontainer: launch 多任务=%@ JIT=%@ 链=%@ 全局多任务=%@ 按应用多任务=%@ 全局JIT=%@ 按应用JIT=%@ 桥=%@ JIT键=%@ 盘上JIT=%@/%@ 已运行=%@ jitWait=%@ reqID=%@",
-              effMultitask ? T("开") : T("关"), effJIT ? T("开") : T("关"),
-              effMultitask ? T("多任务") : T("经典"),
-              globalMultitask ? T("开") : T("关"), word(multitaskOverride),
-              globalJIT ? T("开") : T("关"), word(jitOverride),
-              bridgeAvailable ? T("有") : T("无"), keys.state,
-              diskWord(keys.diskEnabled), diskWord(keys.diskNeeded),
-              wasRunning ? T("是") : T("否"), jitWait ? T("是") : T("否"),
-              String(requestID.prefix(8)))
-        if effMultitask {
-            switch MultitaskLauncher.launch(folderName: app.folderName, dataUUID: app.dataUUID) {
-            case .launched:
+        func proceed(loopback: Bool?) {
+            let requestID = UUID().uuidString
+            // 无回环不等待：模板不等直挂、立刻 AOT 启动；
+                // 有回环才挂 JIT。loopback nil = 本次不测
+                // （经典链/JIT 关/已运行）。
+                let jitWait = effMultitask && effJIT && bridgeAvailable
+                    && !wasRunning && loopback == true
+            // 只在新鲜等待启动时清交接文件：等待中重复点图标（wasRunning）
+            // 不能把正在用的 status/attached 清掉。
+            if jitWait {
+                JITAttachFile.clear(for: app)
+            }
+            LaunchDecisionFile.write(
+                multitask: effMultitask, jit: effJIT, chain: chain,
+                globalMultitask: globalMultitask, multitaskOverride: multitaskOverride,
+                globalJIT: globalJIT, jitOverride: jitOverride,
+                bridgeAvailable: bridgeAvailable, jitKeysRewritten: keys.rewritten,
+                requestID: requestID, time: Date().timeIntervalSince1970,
+                jitWait: jitWait, wasRunning: wasRunning,
+                jitKeysState: keys.state,
+                diskJITEnabled: keys.diskEnabled, diskJITNeeded: keys.diskNeeded,
+                loopback: loopback,
+                for: app)
+            func word(_ value: Bool?) -> String {
+                value == nil ? T("跟随全局") : (value == true ? T("开") : T("关"))
+            }
+            func diskWord(_ value: Bool?) -> String {
+                value == nil ? T("无") : (value == true ? T("开") : T("关"))
+            }
+            NSLog("androidcontainer: launch 多任务=%@ JIT=%@ 链=%@ 全局多任务=%@ 按应用多任务=%@ 全局JIT=%@ 按应用JIT=%@ 桥=%@ JIT键=%@ 盘上JIT=%@/%@ 已运行=%@ jitWait=%@ loopback=%@ jit=%@ reqID=%@",
+                  effMultitask ? T("开") : T("关"), effJIT ? T("开") : T("关"),
+                  effMultitask ? T("多任务") : T("经典"),
+                  globalMultitask ? T("开") : T("关"), word(multitaskOverride),
+                  globalJIT ? T("开") : T("关"), word(jitOverride),
+                  bridgeAvailable ? T("有") : T("无"), keys.state,
+                  diskWord(keys.diskEnabled), diskWord(keys.diskNeeded),
+                  wasRunning ? T("是") : T("否"), jitWait ? T("是") : T("否"),
+                  loopback == nil ? T("未测") : (loopback! ? T("有") : T("无")),
+                  jitWait ? T("挂") : T("跳过"),
+                  String(requestID.prefix(8)))
+            // Progress is monotonic and reaches 100 only
+            // once a host session is verified (multitask)
+            // or the classic handoff dispatched. The old
+            // flow set 100 right after dispatch: for a
+            // fresh install the host list did not know
+            // the container, dispatch silently no-opped,
+            // and 100% hung with no entry until the
+            // plugin was left and re-entered (host
+            // rescan). Now: fresh installs trigger a
+            // host rescan before dispatch, dispatch is
+            // verified against running/focused sessions,
+            // one rescan+redispatch retry, then an
+            // honest retry/classic alert. JIT attach
+            // starts only after verification; failure
+            // never blocks, guest downgrades to AOT.
+            let generation = launchGeneration
+            func setProgress(_ value: Double) {
+                guard launchGeneration == generation else {
+                    return
+                }
+                launchProgress = max(launchProgress ?? 0,
+                                     value)
+            }
+            func finishVerified(attempt: Int) {
+                guestLog(
+                    app,
+                    "launch: direct-focus=ok wasRunning="
+                    + (wasRunning ? "1" : "0")
+                    + " chain=" + chain
+                    + " src=0a894934")
+                guestLog(
+                    app,
+                    "launch: session-verified=1 attempt="
+                    + "\(attempt) fresh="
+                    + (freshInstall ? "1" : "0")
+                    + " src=0a894934")
+                FreshInstallTracker.clear(app.packageName)
+                setProgress(1.0)
                 if jitWait {
-                    // W17：spawn 后立刻自动直挂；模板在等结果才 prewarm。
                     Task { @MainActor in
                         if let reason = await DirectJITService
-                            .autoAttachAfterLaunch(app: app,
-                                                   requestID: requestID) {
-                            launchAlert = T("JIT 失败：") + "\(reason)"
+                            .autoAttachAfterLaunch(
+                                app: app,
+                                requestID: requestID) {
+                            NSLog("androidcontainer: jit 失败走 AOT（不挡启动）%@",
+                                  reason)
                         }
                     }
                 }
-            case .alreadyFocused:
-                break
-            case .unavailable:
-                launchAlert = T("多任务不可用")
+                Task { @MainActor in
+                    try? await Task.sleep(
+                        nanoseconds: 600_000_000)
+                    if launchGeneration == generation {
+                        launchProgress = nil
+                    }
+                }
+                refreshRunning()
+            }
+            func sessionVerified() -> Bool {
+                if wasRunning {
+                    return MultitaskLauncher
+                        .focusedDataUUID() == app.dataUUID
+                }
+                return MultitaskLauncher.isRunning(
+                        dataUUID: app.dataUUID)
+                    || MultitaskLauncher.focusedDataUUID()
+                        == app.dataUUID
+            }
+            if effMultitask {
+                guard bridgeAvailable else {
+                    launchProgress = nil
+                    guestLog(
+                        app,
+                        "launch: session-verified=0 "
+                        + "attempt=0 fresh="
+                        + (freshInstall ? "1" : "0")
+                        + " reason=bridge-unavailable "
+                        + "src=0a894934")
+                    launchFailureTarget = app
+                    return
+                }
+                Task { @MainActor in
+                    if freshInstall && !wasRunning {
+                        setProgress(0.4)
+                        MultitaskLauncher.requestHostRescan(
+                            reason: "fresh-install")
+                        try? await Task.sleep(
+                            nanoseconds: 450_000_000)
+                        guard launchGeneration
+                            == generation else { return }
+                    }
+                    for attempt in 1...2 {
+                        setProgress(attempt == 1 ? 0.6 : 0.9)
+                        _ = MultitaskLauncher.launch(
+                            folderName: app.folderName,
+                            dataUUID: app.dataUUID)
+                        // Host first-launch signing can
+                        // take seconds before the session
+                        // exists; poll generously. A
+                        // running-but-unfocused session
+                        // (dispatch toggled it minimized)
+                        // gets one early redispatch.
+                        let deadline = Date()
+                            .addingTimeInterval(
+                                attempt == 1 ? 10 : 8)
+                        var earlyRedispatched = false
+                        while Date() < deadline {
+                            if launchGeneration
+                                != generation {
+                                return
+                            }
+                            if sessionVerified() {
+                                finishVerified(
+                                    attempt: attempt)
+                                return
+                            }
+                            if wasRunning
+                                && !earlyRedispatched
+                                && MultitaskLauncher
+                                    .isRunning(
+                                        dataUUID:
+                                            app.dataUUID)
+                                && Date()
+                                    .timeIntervalSince(
+                                        deadline) > -8.8 {
+                                earlyRedispatched = true
+                                _ = MultitaskLauncher
+                                    .launch(
+                                        folderName:
+                                            app.folderName,
+                                        dataUUID:
+                                            app.dataUUID)
+                            }
+                            try? await Task.sleep(
+                                nanoseconds: 200_000_000)
+                        }
+                        if attempt == 1 {
+                            guestLog(
+                                app,
+                                "launch: session-verified=0 "
+                                + "attempt=1 fresh="
+                                + (freshInstall
+                                   ? "1" : "0")
+                                + " retry=rescan "
+                                + "src=0a894934")
+                            MultitaskLauncher
+                                .requestHostRescan(
+                                    reason: "launch-retry")
+                            try? await Task.sleep(
+                                nanoseconds: 450_000_000)
+                            guard launchGeneration
+                                == generation else {
+                                return
+                            }
+                        }
+                    }
+                    guard launchGeneration == generation
+                    else { return }
+                    if sessionVerified() {
+                        finishVerified(attempt: 2)
+                        return
+                    }
+                    launchProgress = nil
+                    guestLog(
+                        app,
+                        "launch: session-verified=0 "
+                        + "attempt=2 fresh="
+                        + (freshInstall ? "1" : "0")
+                        + " src=0a894934")
+                    launchFailureTarget = app
+                    refreshRunning()
+                }
+            } else {
+                switch ClassicLauncher.launch(
+                    folderName: app.folderName,
+                    dataUUID: app.dataUUID,
+                    jitEnabled: effJIT) {
+                case .launched:
+                    finishVerified(attempt: 1)
+                case .unavailable:
+                    launchProgress = nil
+                    launchFailureTarget = app
+                }
+            }
+        }
+        let jitCandidate = effMultitask && effJIT
+            && bridgeAvailable && !wasRunning
+        // New generation per tap: stale verify polling
+        // from a previous tap can never clear or
+        // complete this launch's progress.
+        launchGeneration += 1
+        launchProgress = 0.2
+        if jitCandidate {
+            // 快探回环（并行短超时）：无回环跳过等待立刻
+            // 启动走 AOT，有回环才让模板等直挂。
+            // 无回环立刻 AOT，不弹窗不阻断。
+            Task { @MainActor in
+                let loopback = await DirectJITService
+                    .probeLoopback() != nil
+                proceed(loopback: loopback)
             }
         } else {
-            switch ClassicLauncher.launch(
-                folderName: app.folderName, dataUUID: app.dataUUID,
-                jitEnabled: effJIT) {
-            case .launched:
-                break
-            case .unavailable:
-                launchAlert = T("启动不可用")
+            proceed(loopback: nil)
+        }
+    }
+
+    /// Classic single-open fallback from the launch
+    /// failure alert: reads the container from disk, so
+    /// it works even when the host list never rescanned.
+    private func launchClassicOnly(_ app: InstalledApp) {
+        launchGeneration += 1
+        let generation = launchGeneration
+        launchProgress = 0.6
+        let effJIT = PluginSettings.effectiveJIT(for: app)
+        PermissionFile.write(for: app)
+        GpuSettingsFile.write(for: app)
+        switch ClassicLauncher.launch(
+            folderName: app.folderName,
+            dataUUID: app.dataUUID,
+            jitEnabled: effJIT) {
+        case .launched:
+            guestLog(
+                app,
+                "launch: direct-focus=ok wasRunning=0 "
+                + "chain=classic-fallback src=0a894934")
+            guestLog(
+                app,
+                "launch: session-verified=1 attempt=classic "
+                + "src=0a894934")
+            FreshInstallTracker.clear(app.packageName)
+            launchProgress = 1.0
+            Task { @MainActor in
+                try? await Task.sleep(
+                    nanoseconds: 600_000_000)
+                if launchGeneration == generation {
+                    launchProgress = nil
+                }
             }
+        case .unavailable:
+            launchProgress = nil
+            launchAlert = T("启动不可用")
         }
         refreshRunning()
     }
@@ -1090,33 +1550,42 @@ extension ContainerHomeView {
         .buttonStyle(.plain)
     }
 
-    fileprivate func toolCard(icon: String, title: String,
+    /// 工具卡：图标上、标题/副标题下，横排单行
+    /// 不换行、定高等宽对齐；深浅色走 ACTheme。
+    fileprivate func toolCard(icon: String, color: Color,
+                              title: String,
                               sub: String) -> some View {
-        HStack(spacing: 10) {
+        VStack(spacing: 5) {
             Image(systemName: icon)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: 36, height: 36)
-                .background(ACTheme.accent,
-                            in: RoundedRectangle(
-                                cornerRadius: 10,
-                                style: .continuous))
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                Text(sub)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.tertiary)
+                .frame(width: 34, height: 34)
+                .background(
+                    LinearGradient(
+                        colors: [color,
+                                 color.opacity(0.72)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing),
+                    in: RoundedRectangle(
+                        cornerRadius: 10,
+                        style: .continuous))
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .allowsTightening(true)
+            Text(sub)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .allowsTightening(true)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 4)
         .padding(.vertical, 10)
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, minHeight: 92,
+               maxHeight: 92)
         .acCard(radius: 16)
         .contentShape(RoundedRectangle(cornerRadius: 16,
                                        style: .continuous))
@@ -1144,6 +1613,19 @@ struct ModifierSwitchView: View {
                         .foregroundStyle(.secondary)
                 } footer: {
                     Text(T("只改容器内应用 · Lua 脚本后续"))
+                }
+                Section(T("面板功能")) {
+                    Label(T("精确/模糊搜索数值"),
+                          systemImage: "magnifyingglass")
+                    Label(T("变化筛选"),
+                          systemImage: "arrow.up.arrow.down")
+                    Label(T("改值 / 冻结 / 保存"),
+                          systemImage: "lock.fill")
+                    Label(T("变速 0.5x–5x"),
+                          systemImage: "gauge.with.dots.needle.50percent")
+                    Text(T("重启后地址失效，要重新搜索"))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                 }
             }
             .scrollContentBackground(.hidden)

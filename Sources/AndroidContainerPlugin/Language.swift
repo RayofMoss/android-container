@@ -19,10 +19,10 @@ final class LanguageStore: ObservableObject {
               newCode != code else { return }
         code = newCode
         PluginSettings.language = newCode
-        NSLog("apkcontainer language=%@ src=0e04bc77", newCode)
+        NSLog("apkcontainer language=%@ src=0a894934", newCode)
     }
 
-    var proofLine: String { "language=\(code) src=0e04bc77" }
+    var proofLine: String { "language=\(code) src=0a894934" }
 }
 
 /// 界面文案：中文模式原样，English 模式查表（查不到回退中文）。

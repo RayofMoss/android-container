@@ -1,10 +1,11 @@
 # 安卓容器
 
-Gnoix 插件：在 iOS 上运行安卓 APK。版本 1.0.0。
+Gnoix 插件：在 iOS 上运行安卓 APK。版本 1.0.1。
 
-- 单本体：首次打开选择极客版或纯净版，下载运行包
-  （极客版另有极客包）；可切换，保应用和数据
-- 未导入包时只显示导入引导；极客包未导入时极客功能
+- 合并单包：本体含运行包，导入即用；首次打开选择
+  极客版或纯净版（极客版另有可选极客包）；可切换，
+  保应用和数据
+- 极客包未导入时极客功能
   （修改器/ADB/Root/Shizuku/面具等）不显示
 - 设置「检查更新」：默认源为本仓库 Release，可改源
 - 一键安装 APK（管理页「+」），模板自动更新，
@@ -17,14 +18,13 @@ Gnoix 插件：在 iOS 上运行安卓 APK。版本 1.0.0。
 
 Release 资产（稳定文件名）：
 
-- `AndroidContainer-1.0.0.gnoixplugin` 本体
-- `AndroidContainerRunPack-1.0.0.acpack` 运行包
-- `AndroidContainerGeek-1.0.0.acpack` 极客包
+- `AndroidContainer-1.0.1.gnoixplugin` 本体（含运行包）
+- `AndroidContainerGeek-1.0.1.acpack` 极客包（可选）
 - `update-manifest.json` 更新清单（版本标识与各包
   sha256/大小/直链，检查更新比对用）
 
-导入本体后打开安卓容器，选版即自动下载对应包；
-也可本地导入包文件。
+导入本体后打开安卓容器即可用；极客版另导入极客包
+（可自动下载或本地导入）。
 
 ## 构建
 

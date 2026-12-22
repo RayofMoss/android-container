@@ -85,6 +85,8 @@ enum TemplateUpdater {
         if let e = error as? ApkInstallError {
             switch e {
             case .noCertificate: return "no-cert"
+            case .certUnreadable: return "cert-unreadable"
+            case .certExpired: return "cert-expired"
             case .wrongTeam: return "wrong-team"
             case .noTemplate: return "no-template"
             case .aotFailed: return "aot"
@@ -274,7 +276,7 @@ enum TemplateUpdater {
                 "template-uuid: result=healed kind=\(kind) "
                 + "apk=\(apkVerified ? 1 : 0) "
                 + "data=\(dataExisted ? "present" : "created") "
-                + "src=0e04bc77")
+                + "src=0a894934")
             return ReconcileOutcome(app: healed,
                                     healedKind: kind,
                                     failReason: nil)
@@ -291,7 +293,7 @@ enum TemplateUpdater {
         uuidLogLock.unlock()
         if first {
             logUUIDLine("template-uuid: result=fail "
-                        + "reason=\(reason) src=0e04bc77")
+                        + "reason=\(reason) src=0a894934")
         }
         return ReconcileOutcome(app: app, healedKind: nil,
                                 failReason: reason)
@@ -455,10 +457,14 @@ enum TemplateUpdater {
                 as? NSMutableDictionary else {
             throw UpdateError.validationFailed(T("读容器 Info.plist 失败"))
         }
-        let iconFilesExist = ["AppIcon60x60@3x.png", "AppIcon60x60@2x.png"].allSatisfy {
-            fm.fileExists(atPath: staging.appendingPathComponent($0).path)
+        // 图标文件缺失或解不出（旧版 adaptive 前景
+        // vector 时存了坏图）都从 APK 重写补齐。
+        let iconFilesOK = ["AppIcon60x60@3x.png", "AppIcon60x60@2x.png"].allSatisfy {
+            IconRepair.isValidIcon(
+                try? Data(contentsOf:
+                    staging.appendingPathComponent($0)))
         }
-        if !iconFilesExist,
+        if !iconFilesOK,
            ApkInstaller.writeGuestIcon(iconData: info.iconData, to: staging) {
             guestInfo["CFBundleIcons"] = [
                 "CFBundlePrimaryIcon": [
@@ -476,13 +482,23 @@ enum TemplateUpdater {
             throw UpdateError.validationFailed(T("写容器 Info.plist 失败"))
         }
 
-        // 4) AOT 重转 + 校验 + 签名（与安装同一条路径；证书标签
-        //    换成新模板版本，AOT dylib 全部重转重签一次）。
+        // 4) AOT + 校验 + 签名（与安装同一条路径；共享缓存
+        //    按内容哈希命中，同库不重转不重签）。
         progress(T("正在更新《") + "\(app.label)" + "》…")
-        _ = try ApkInstaller.prepareAOTAndSign(
+        let updateStarted = Date()
+        let outcome = try ApkInstaller.prepareAOTAndSign(
             containerURL: staging,
             apkURL: staging.appendingPathComponent("app.apk"),
-            info: info, credentials: credentials)
+            info: info, credentials: credentials) { done, total in
+            let pct = total > 0 ? done * 100 / total : 100
+            progress(T("正在更新《") + "\(app.label)" + "》"
+                     + " AOT \(done)/\(total) " + T("库")
+                     + " · \(pct)%")
+        }
+        ApkInstaller.appendInstallLine(
+            containerURL: staging, pkg: app.packageName,
+            totalMs: Int(Date().timeIntervalSince(updateStarted) * 1000),
+            unpackMs: 0, outcome: outcome, registerMs: 0)
 
         // 5) 交换前校验暂存区完整性。
         try validate(staging: staging, app: app)

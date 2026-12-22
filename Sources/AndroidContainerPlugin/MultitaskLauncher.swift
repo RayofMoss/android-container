@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 // MultitaskLauncher — 4.0.0 W2 新写：多任务启动（ObjC runtime）。
 //
@@ -21,6 +22,30 @@ import Foundation
 // （3.1.13 同款），不让 Swift String 直进 ObjC 派发。
 //
 // 桥在宿主是 @MainActor：全部调用都在主线程上做。
+
+/// Apps installed in this plugin process whose first
+/// launch has not been verified yet. The host keeps its
+/// own in-memory installed-apps list, scanned when its
+/// container page appears / the app foregrounds; a
+/// container folder created by this plugin mid-session
+/// is not in that list, so the bridge launch dispatch
+/// silently does nothing until the user leaves and
+/// re-enters the plugin (host rescan). Fresh installs
+/// therefore trigger a host rescan before dispatch and
+/// the launch is only reported once a session exists.
+@MainActor
+enum FreshInstallTracker {
+    private static var packages: Set<String> = []
+    static func mark(_ packageName: String) {
+        packages.insert(packageName)
+    }
+    static func contains(_ packageName: String) -> Bool {
+        packages.contains(packageName)
+    }
+    static func clear(_ packageName: String) {
+        packages.remove(packageName)
+    }
+}
 
 @MainActor
 enum MultitaskLauncher {
@@ -65,13 +90,56 @@ enum MultitaskLauncher {
         runningDataUUIDs().contains(dataUUID)
     }
 
+    static var isFocusedInPiP: Bool {
+        guard let bridge,
+              let value = bridge.value(forKey: "isFocusedInPiP")
+                as? Bool
+        else { return false }
+        return value
+    }
+
+    /// Ask the host to rescan its installed-apps list.
+    /// The host rescans on willEnterForeground (its
+    /// container page observer); posting that
+    /// notification in-process is the only plugin-side
+    /// trigger, since the container manager exposes no
+    /// @objc rescan entry. Skipped while a PiP window
+    /// is active: the host foreground handler ends PiP.
+    /// Returns true when posted.
+    @discardableResult
+    static func requestHostRescan(reason: String) -> Bool {
+        if isFocusedInPiP {
+            NSLog("androidcontainer: launch host-rescan=skipped-pip reason=%@ src=0a894934",
+                  reason)
+            return false
+        }
+        NotificationCenter.default.post(
+            name: UIApplication.willEnterForegroundNotification,
+            object: UIApplication.shared)
+        NSLog("androidcontainer: launch host-rescan=posted reason=%@ src=0a894934",
+              reason)
+        return true
+    }
+
     /// 点图标启动：未运行 → 多任务启动；运行中未聚焦 → 置顶；已在前台 → 不动。
     /// 桥不存在或不响应 launch 选择子返回 .unavailable（调用方给“多任务不可用”的提示）。
     static func launch(folderName: String, dataUUID: String) -> LaunchOutcome {
         guard let bridge, bridge.responds(to: launchSelector) else { return .unavailable }
-        if focusedDataUUID() == dataUUID { return .alreadyFocused }
+        // Direct-enter fix: the tap comes from the plugin
+        // UI, so the guest window is by definition not
+        // covering it. The old alreadyFocused early return
+        // trusted a stale focusedSessionUUID (session
+        // focused but minimized/behind the plugin) and did
+        // nothing -- "正在打开 100%" and no entry, until
+        // leaving/re-entering the plugin reset the state.
+        // Always dispatch launchOrToggle: host restores/
+        // focuses the existing session or spawns a new one.
+        let wasFocused = focusedDataUUID() == dataUUID
+        let wasRunning = isRunning(dataUUID: dataUUID)
         bridge.perform(launchSelector,
                        with: folderName as NSString, with: dataUUID as NSString)
+        NSLog("androidcontainer: launch direct-focus=ok wasRunning=%@ wasFocused=%@ src=0a894934",
+              wasRunning ? "1" : "0", wasFocused ? "1" : "0")
         pollFullscreen(dataUUID: dataUUID)
         return .launched
     }
@@ -105,20 +173,29 @@ enum MultitaskLauncher {
         bridge?.perform(NSSelectorFromString("toggleFocusedFullscreen"))
     }
 
+    private static var fullscreenTimers: [String: Timer] = [:]
+
     /// 启动后轮询补全屏：0.5 秒一 tick，最多 8 秒（16 tick）。
+    /// One timer per session: a second tap replaces the
+    /// first timer instead of two timers toggling
+    /// fullscreen against each other.
     private static func pollFullscreen(dataUUID: String) {
+        fullscreenTimers[dataUUID]?.invalidate()
         var ticks = 0
         var toggles = 0
         var lastToggle = Date.distantPast
+        fullscreenTimers[dataUUID] =
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { timer in
             ticks += 1
             guard ticks <= 16 else {
                 timer.invalidate()
+                fullscreenTimers[dataUUID] = nil
                 return
             }
             guard focusedDataUUID() == dataUUID else { return }
             if isFocusedMaximized() {
                 timer.invalidate()
+                fullscreenTimers[dataUUID] = nil
                 return
             }
             if toggles < 3, Date().timeIntervalSince(lastToggle) >= 1.0 {

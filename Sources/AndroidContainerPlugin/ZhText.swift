@@ -33,7 +33,7 @@ enum ZhDescriptions {
             break
         }
         table = found
-        NSLog("apkcontainer zh: loaded=%d hit=%d miss=%d src=0e04bc77",
+        NSLog("apkcontainer zh: loaded=%d hit=%d miss=%d src=0a894934",
               found.count, hitCount, missCount)
         return found
     }
@@ -50,7 +50,7 @@ enum ZhDescriptions {
             let h = hitCount, m = missCount
             lock.unlock()
             if h == 1 {
-                NSLog("apkcontainer zh: loaded=%d hit=%d miss=%d src=0e04bc77",
+                NSLog("apkcontainer zh: loaded=%d hit=%d miss=%d src=0a894934",
                       t.count, h, m)
             }
             return zh
@@ -61,7 +61,7 @@ enum ZhDescriptions {
     }
 
     static var proofLine: String {
-        "zh: loaded=\(loadedCount) hit=\(hits) miss=\(misses) src=0e04bc77"
+        "zh: loaded=\(loadedCount) hit=\(hits) miss=\(misses) src=0a894934"
     }
 }
 

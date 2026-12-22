@@ -32,7 +32,7 @@ static bool bt_on(void)
 {
     if (tl_perm_bluetooth()) return true;
     if (!atomic_exchange(&g_off_logged, 1))
-        tl_log_line("bt: bluetooth switch off, BLE blocked mask=%u src=0e04bc77",
+        tl_log_line("bt: bluetooth switch off, BLE blocked mask=%u src=0a894934",
                     tl_permissions_get());
     return false;
 }
@@ -59,7 +59,7 @@ NAT(B_startScan)
     if (!bt_on() || !&apkcontainer_bt_start_scan) { *ret = I(0); return true; }
     int ok = apkcontainer_bt_start_scan(S(a[0].l), a[1].i);
     if (ok) atomic_fetch_add(&g_scan, 1);
-    tl_log_line("bt: startScan services=%s dup=%d ok=%d src=0e04bc77",
+    tl_log_line("bt: startScan services=%s dup=%d ok=%d src=0a894934",
                 S(a[0].l), a[1].i, ok);
     *ret = I(ok);
     return true;
@@ -89,7 +89,7 @@ NAT(B_connect)
     if (!bt_on() || !&apkcontainer_bt_connect) { *ret = I(0); return true; }
     int ok = apkcontainer_bt_connect(S(a[0].l), a[1].i);
     if (ok) atomic_fetch_add(&g_conn, 1);
-    tl_log_line("bt: connect addr=%s auto=%d ok=%d src=0e04bc77",
+    tl_log_line("bt: connect addr=%s auto=%d ok=%d src=0a894934",
                 S(a[0].l), a[1].i, ok);
     *ret = I(ok);
     return true;
@@ -214,7 +214,7 @@ NAT(B_advertise)
     (void)self;
     if (!bt_on() || !&apkcontainer_bt_advertise) { *ret = I(0); return true; }
     int ok = apkcontainer_bt_advertise(S(a[0].l), S(a[1].l));
-    tl_log_line("bt: advertise name=%s services=%s ok=%d src=0e04bc77",
+    tl_log_line("bt: advertise name=%s services=%s ok=%d src=0a894934",
                 S(a[0].l), S(a[1].l), ok);
     *ret = I(ok);
     return true;
@@ -232,7 +232,7 @@ NAT(B_logProof)
 {
     (void)self; (void)a;
     tl_log_line("bt-guest-native: mask=%u scanReq=%lu connReq=%lu "
-                "gattReq=%lu events=%lu src=0e04bc77",
+                "gattReq=%lu events=%lu src=0a894934",
                 tl_permissions_get(),
                 atomic_load(&g_scan), atomic_load(&g_conn),
                 atomic_load(&g_gatt), atomic_load(&g_poll_events));

@@ -35,8 +35,11 @@ enum PluginSettings {
     private static let rootKey = "androidcontainer.rootEnabled"
     private static let modifierKey = "androidcontainer.modifierEnabled"
     private static let magiskKey = "androidcontainer.magiskEnabled"
+    private static let geekToolsCollapsedKey =
+        "androidcontainer.geekToolsCollapsed"
     #endif
     private static let adblockKey = "androidcontainer.adblockEnabled"
+    private static let captureKey = "androidcontainer.captureEnabled"
     private static let tripleExitKey =
         "androidcontainer.tripleExitEnabled"
 
@@ -171,11 +174,11 @@ enum PluginSettings {
         }
     }
 
-    /// W39：120 帧备选实验，默认关。开时下次启动帧回调
-    /// 间隔减半（120Hz）；不承诺达成，真机看 fps/proof。
+    /// 120 帧默认开（Moss：最低 90、目标 120）；内容
+    /// 更新第一，不承诺稳 120，可在设置关。
     static var vsync120Enabled: Bool {
         get {
-            boolSetting(vsync120Key, default: false)
+            boolSetting(vsync120Key, default: true)
         }
         set {
             setBoolSetting(vsync120Key, newValue)
@@ -240,6 +243,24 @@ enum PluginSettings {
         set {
             #if ANDROID_GEEK
             setBoolSetting(modifierKey, newValue)
+            #endif
+        }
+    }
+
+    /// 主页极客工具区收起状态，默认展开；双写持久化，
+    /// 退出重进插件/重启 Gnoix 都记住。
+    static var geekToolsCollapsed: Bool {
+        get {
+            #if ANDROID_GEEK
+            return boolSetting(geekToolsCollapsedKey,
+                               default: false)
+            #else
+            return false
+            #endif
+        }
+        set {
+            #if ANDROID_GEEK
+            setBoolSetting(geekToolsCollapsedKey, newValue)
             #endif
         }
     }
@@ -370,6 +391,12 @@ enum PluginSettings {
                 newValue, forKey: "androidcontainer.ipValue")
             #endif
         }
+    }
+
+    /// Geek capture, default off.
+    static var captureEnabled: Bool {
+        get { boolSetting(captureKey, default: false) }
+        set { setBoolSetting(captureKey, newValue) }
     }
 
     static var adblockEnabled: Bool {
@@ -658,6 +685,7 @@ enum GpuSettingsFile {
         json["locLng"] = PluginSettings.locLng
         json["ipEnabled"] = geek && PluginSettings.ipEnabled
         json["ipValue"] = PluginSettings.ipValue
+        json["capture"] = geek && PluginSettings.captureEnabled
         #endif
         guard let data = try? JSONSerialization.data(withJSONObject: json)
         else { return false }
@@ -719,6 +747,7 @@ enum GpuSettingsFile {
         json["locLng"] = PluginSettings.locLng
         json["ipEnabled"] = geek && PluginSettings.ipEnabled
         json["ipValue"] = PluginSettings.ipValue
+        json["capture"] = geek && PluginSettings.captureEnabled
         #endif
         guard let data = try? JSONSerialization.data(withJSONObject: json) else {
             return false
@@ -800,6 +829,7 @@ enum LaunchDecisionFile {
                       requestID: String, time: Double, jitWait: Bool,
                       wasRunning: Bool, jitKeysState: String,
                       diskJITEnabled: Bool?, diskJITNeeded: Bool?,
+                      loopback: Bool? = nil,
                       for app: InstalledApp) -> Bool {
         guard let dir = PermissionFile.documentsDirectory(for: app) else {
             return false
@@ -821,6 +851,7 @@ enum LaunchDecisionFile {
             "jitKeysState": jitKeysState,
             "diskJITEnabled": diskJITEnabled ?? NSNull(),
             "diskJITNeeded": diskJITNeeded ?? NSNull(),
+            "loopback": loopback ?? NSNull(),
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: json) else {
             return false

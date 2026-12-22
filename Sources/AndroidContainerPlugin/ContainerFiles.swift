@@ -262,7 +262,7 @@ struct ContainerFileBrowserView: View {
                 .write(to: entry.url, options: .atomic)
             editing = nil
             reload()
-            NSLog("apkcontainer files: edit=1 src=0e04bc77")
+            NSLog("apkcontainer files: edit=1 src=0a894934")
         } catch {
             errorText = ErrorZh.map(
                 error, fallback: T("保存失败，请重试"))
@@ -294,7 +294,7 @@ struct ContainerFileBrowserView: View {
             try FileManager.default.moveItem(
                 at: entry.url, to: dest)
             reload()
-            NSLog("apkcontainer files: rename=1 src=0e04bc77")
+            NSLog("apkcontainer files: rename=1 src=0a894934")
         } catch {
             errorText = ErrorZh.map(
                 error, fallback: T("重命名失败，请重试"))
@@ -311,7 +311,7 @@ struct ContainerFileBrowserView: View {
         do {
             try FileManager.default.removeItem(at: entry.url)
             reload()
-            NSLog("apkcontainer files: delete=1 src=0e04bc77")
+            NSLog("apkcontainer files: delete=1 src=0a894934")
         } catch {
             errorText = ErrorZh.map(
                 error, fallback: T("删除失败，请重试"))

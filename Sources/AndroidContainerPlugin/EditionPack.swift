@@ -41,7 +41,7 @@ enum GuideLog {
             + "runpack=\(RuntimePack.isReady ? 1 : 0) "
             + "geekpack=\(GeekPack.isReady ? 1 : 0) "
             + "step=\(step) result=\(result) "
-            + "reason=\(reason) src=0e04bc77"
+            + "reason=\(reason) src=0a894934"
         NSLog("%@", line)
         let url = PluginHome.logsDirectory
             .appendingPathComponent("guide.log")
@@ -128,7 +128,7 @@ final class EditionStore: ObservableObject {
             withJSONObject: obj, options: [.sortedKeys]) {
             try? data.write(to: Self.fileURL, options: .atomic)
         }
-        NSLog("apkcontainer edition: choose=%@ src=0e04bc77",
+        NSLog("apkcontainer edition: choose=%@ src=0a894934",
               next.rawValue)
         GuideLog.write(step: guideStep, result: "choose")
     }
@@ -188,7 +188,7 @@ final class EditionStore: ObservableObject {
                         "installed-apps.json"),
                     options: .atomic)
                 NSLog("apkcontainer edition: "
-                      + "migrate-clean apps=%d src=0e04bc77",
+                      + "migrate-clean apps=%d src=0a894934",
                       merged.count - bodyApps.count)
             }
             for name in ["categories.json", "settings.json",
@@ -242,13 +242,57 @@ final class EditionStore: ObservableObject {
 /// the embedded sha256, cached under PluginHome/GeekPack.
 enum GeekPack {
     static let packFileName =
-        "AndroidContainerGeek-1.0.0.acpack"
+        "AndroidContainerGeek-1.0.1.acpack"
     static let expectedSHA256 =
-        "39440dace971c3e1131112e666dadb80a90dca21690cc0615e5ef3a137ad6b71"
-    static let expectedBytes = 1677671
+        "ebd994766d75a80abbed5661b070533ea80a9fe5d248b8d34ec8f24966ff0aa2"
+    static let expectedBytes = 1689103
     static let fallbackZipSHA256 =
-        "50ff666373ac859172a54d6178c2d00569b892cc4fd865fd35321c7d52ec12c8"
-    static let fallbackZipBytes = 2361548
+        "0b607f8177811e8b69708217dc7a3fb69930abf4e80a21994f9718f980fc2820"
+    static let fallbackZipBytes = 2381750
+
+    // Pack update acceptance, same contract as
+    // RuntimePack: the remote manifest hash recorded by
+    // update check verifies a newer geek pack.
+    private static let acceptedSHAKey =
+        "androidcontainer.geekAcceptedSHA"
+    private static let acceptedBytesKey =
+        "androidcontainer.geekAcceptedBytes"
+    static var acceptedSHA256: String? {
+        UserDefaults.standard.string(forKey: acceptedSHAKey)
+    }
+    static var effectiveExpectedBytes: Int {
+        let accepted = UserDefaults.standard
+            .integer(forKey: acceptedBytesKey)
+        return accepted > 0 ? accepted : expectedBytes
+    }
+    static func acceptUpdate(sha256: String, bytes: Int?) {
+        UserDefaults.standard.set(
+            sha256.lowercased(), forKey: acceptedSHAKey)
+        if let bytes, bytes > 0 {
+            UserDefaults.standard.set(
+                bytes, forKey: acceptedBytesKey)
+        }
+        clearResume()
+    }
+    static var installedSHA256: String? {
+        guard let data = try? Data(contentsOf: markerURL),
+              let obj = try? JSONSerialization
+                .jsonObject(with: data) as? [String: Any],
+              let sha = obj["sha256"] as? String
+        else { return nil }
+        return sha == fallbackZipSHA256 ? expectedSHA256 : sha
+    }
+    /// Earlier geek packs stay usable after a body-only
+    /// update; only a changed geek pack needs re-import.
+    static let legacyAcceptedSHA256: Set<String> = [
+        "d2cb114687dc1335f37298387a0423f487ee019ef35cf673e2fb5a6469c9ea03",
+    ]
+    static func acceptsDigest(_ digest: String) -> Bool {
+        digest == expectedSHA256
+            || digest == fallbackZipSHA256
+            || digest == acceptedSHA256
+            || legacyAcceptedSHA256.contains(digest)
+    }
 
     static var root: URL {
         PluginHome.directory
@@ -272,7 +316,8 @@ enum GeekPack {
         guard let data = try? Data(contentsOf: markerURL),
               let obj = try? JSONSerialization
                 .jsonObject(with: data) as? [String: Any],
-              obj["sha256"] as? String == expectedSHA256
+              let markerSHA = obj["sha256"] as? String,
+              acceptsDigest(markerSHA)
         else { return false }
         let size = (try? FileManager.default
             .attributesOfItem(atPath: cachedTemplate.path))?[
@@ -330,8 +375,7 @@ enum GeekPack {
     static func installPack(at packURL: URL) throws {
         let fm = FileManager.default
         let digest = try RuntimePack.sha256Hex(of: packURL)
-        guard digest == expectedSHA256
-                || digest == fallbackZipSHA256 else {
+        guard acceptsDigest(digest) else {
             throw RuntimePack.PackError.hashMismatch
         }
         let staging = root.appendingPathComponent(
@@ -373,7 +417,7 @@ enum GeekPack {
         if movedOld { try? fm.removeItem(at: old) }
         let marker: [String: Any] = [
             "version": PluginVersion.current,
-            "sha256": expectedSHA256,
+            "sha256": digest,
             "stamp": ApkInstaller.geekTemplateStamp,
         ]
         let data = try JSONSerialization.data(
@@ -381,6 +425,6 @@ enum GeekPack {
         try data.write(to: markerURL, options: .atomic)
         clearResume()
         NSLog("apkcontainer geekpack: ready=1 files=%d "
-              + "src=0e04bc77", count)
+              + "src=0a894934", count)
     }
 }

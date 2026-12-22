@@ -95,6 +95,13 @@ struct SettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    HStack {
+                        Label(T("安卓版本"),
+                              systemImage: "cpu")
+                        Spacer()
+                        Text("安卓 17 · API 37")
+                            .foregroundStyle(.secondary)
+                    }
                     if let backupURL {
                         ShareLink(item: backupURL) {
                             Label(T("分享备份"),
@@ -430,6 +437,17 @@ struct SettingsView: View {
                             SettingIcon(systemName: "terminal.fill",
                                         color: .gray)
                             Text("ADB")
+                        }
+                    }
+                    NavigationLink {
+                        GeekToolsHubView(registry: registry)
+                    } label: {
+                        HStack(spacing: 11) {
+                            SettingIcon(
+                                systemName:
+                                    "square.grid.2x2.fill",
+                                color: ACTheme.accent)
+                            Text(T("全部工具"))
                         }
                     }
                     }

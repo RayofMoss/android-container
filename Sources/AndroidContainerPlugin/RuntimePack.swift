@@ -16,19 +16,69 @@ import UniformTypeIdentifiers
 // pack import as the offline fallback. A pack that fails
 // verification is never installed.
 enum RuntimePack {
-    static let packVersion = "1.0.0"
+    static let packVersion = "1.0.1"
     static let packFileName =
-        "AndroidContainerRunPack-1.0.0.acpack"
+        "AndroidContainerRunPack-1.0.1.acpack"
     // sha256 of the solid-LZMA pack built by
     // make-packs.py (manifest + xz stream, per-file
     // sha256 in the manifest). The zip build of the same
     // content is accepted as a fallback.
     static let expectedSHA256 =
-        "64a12f37448cbcb7abab85e032c99bb1f358c40704296d2a4021930dabb045dc"
-    static let expectedBytes = 60654481
+        "59356e3d5c261f0e7abff9c1ad2da4e3ed2710b79499c9d80269048e961c3cc1"
+    static let expectedBytes = 60679457
     static let fallbackZipSHA256 =
-        "0b63c8d7197cc0caba67b1437149261114f48eb12ec5a0b9cd7843fa1b6cab75"
-    static let fallbackZipBytes = 77797319
+        "befdeaada1b5f44f50ac18db53e50a47295934a008f74bf411c69a02fa9a79fb"
+    static let fallbackZipBytes = 77825031
+
+    // Pack update acceptance: update check compares the
+    // remote manifest hash against the installed pack and,
+    // when the user taps download, records the remote
+    // hash here so the newer pack verifies against the
+    // manifest (cross-checked with the Release asset
+    // digest) instead of only this body's embedded hash.
+    private static let acceptedSHAKey =
+        "androidcontainer.runtimeAcceptedSHA"
+    private static let acceptedBytesKey =
+        "androidcontainer.runtimeAcceptedBytes"
+    static var acceptedSHA256: String? {
+        UserDefaults.standard.string(forKey: acceptedSHAKey)
+    }
+    static var effectiveExpectedBytes: Int {
+        let accepted = UserDefaults.standard
+            .integer(forKey: acceptedBytesKey)
+        return accepted > 0 ? accepted : expectedBytes
+    }
+    static func acceptUpdate(sha256: String, bytes: Int?) {
+        UserDefaults.standard.set(
+            sha256.lowercased(), forKey: acceptedSHAKey)
+        if let bytes, bytes > 0 {
+            UserDefaults.standard.set(
+                bytes, forKey: acceptedBytesKey)
+        }
+        clearResume()
+    }
+    /// Hash of the installed pack (zip fallback counts as
+    /// the embedded pack), nil when none installed.
+    static var installedSHA256: String? {
+        guard let data = try? Data(contentsOf: markerURL),
+              let obj = try? JSONSerialization
+                .jsonObject(with: data) as? [String: Any],
+              let sha = obj["sha256"] as? String
+        else { return nil }
+        return sha == fallbackZipSHA256 ? expectedSHA256 : sha
+    }
+    /// Packs shipped by earlier bodies stay usable:
+    /// updating only the body never invalidates an
+    /// installed runtime pack (incremental update).
+    static let legacyAcceptedSHA256: Set<String> = [
+        "d3234620747a433ec5363b2c2e940d2f38889601561dcda366b3126503291e06",
+    ]
+    static func acceptsDigest(_ digest: String) -> Bool {
+        digest == expectedSHA256
+            || digest == fallbackZipSHA256
+            || digest == acceptedSHA256
+            || legacyAcceptedSHA256.contains(digest)
+    }
 
     static var root: URL {
         PluginHome.directory
@@ -66,7 +116,8 @@ enum RuntimePack {
         guard let data = try? Data(contentsOf: markerURL),
               let obj = try? JSONSerialization
                 .jsonObject(with: data) as? [String: Any],
-              obj["sha256"] as? String == expectedSHA256
+              let markerSHA = obj["sha256"] as? String,
+              acceptsDigest(markerSHA)
         else { return false }
         let fm = FileManager.default
         return [
@@ -235,8 +286,7 @@ enum RuntimePack {
     static func installPack(at packURL: URL) throws {
         let fm = FileManager.default
         let digest = try sha256Hex(of: packURL)
-        guard digest == expectedSHA256
-                || digest == fallbackZipSHA256 else {
+        guard acceptsDigest(digest) else {
             throw PackError.hashMismatch
         }
         let staging = root.appendingPathComponent(
@@ -308,14 +358,14 @@ enum RuntimePack {
         if movedAssets { try? fm.removeItem(at: assetsOld) }
         let marker: [String: Any] = [
             "version": packVersion,
-            "sha256": expectedSHA256,
+            "sha256": digest,
             "stamp": ApkInstaller.currentTemplateStamp,
         ]
         let data = try JSONSerialization.data(
             withJSONObject: marker, options: [.sortedKeys])
         try data.write(to: markerURL, options: .atomic)
         clearResume()
-        NSLog("apkcontainer runtime: ready=1 files=%d src=0e04bc77",
+        NSLog("apkcontainer runtime: ready=1 files=%d src=0a894934",
               count)
     }
 
@@ -526,7 +576,7 @@ enum RuntimePack {
             }
         }
         NSLog("apkcontainer pack: extract=lzma files=%d "
-              + "src=0e04bc77", entries.count)
+              + "src=0a894934", entries.count)
         return entries.count
     }
 
@@ -694,8 +744,9 @@ final class RuntimePackManager: NSObject, ObservableObject,
                          : GeekPack.downloadURL
     }
     private nonisolated var expectedBytes: Int {
-        kind == .runtime ? RuntimePack.expectedBytes
-                         : GeekPack.expectedBytes
+        kind == .runtime
+            ? RuntimePack.effectiveExpectedBytes
+            : GeekPack.effectiveExpectedBytes
     }
     private nonisolated var partialURL: URL {
         kind == .runtime ? RuntimePack.partialURL
@@ -735,8 +786,10 @@ final class RuntimePackManager: NSObject, ObservableObject,
         if packReady { state = .ready }
     }
 
-    func start() {
-        if packReady {
+    /// forceUpdate: download a newer pack even though the
+    /// installed one is ready (update check pack update).
+    func start(forceUpdate: Bool = false) {
+        if packReady, !forceUpdate {
             state = .ready
             return
         }
@@ -758,7 +811,7 @@ final class RuntimePackManager: NSObject, ObservableObject,
         }
         task?.resume()
         NSLog("apkcontainer pack: download=start kind=%@ "
-              + "src=0e04bc77",
+              + "src=0a894934",
               kind == .runtime ? "runtime" : "geek")
         GuideLog.write(
             step: kind == .runtime ? "runpack" : "geekpack",

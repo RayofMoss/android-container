@@ -254,7 +254,7 @@ enum AppLock {
     }
 
     static func proof(_ line: String) {
-        NSLog("apkcontainer extras: %@ src=0e04bc77", line)
+        NSLog("apkcontainer extras: %@ src=0a894934", line)
     }
 }
 

@@ -1,7 +1,9 @@
 import Foundation
 import CryptoKit
 
-// Store — Komi 目录 + GitHub releases + 添加链接。
+// Store — Komi 目录（默认）+ HiWiki 内置备用目录 +
+// GitHub releases + 添加链接。来源可切换（来源页/chip），
+// 目录/搜索/详情按所选来源走；HiWiki 未收录诚实报错。
 // 目录本地缓存先显示、后台刷新（6 小时节流）；GitHub 匿名
 // 60 次/小时，releases 结果缓存 1 小时。下载支持暂停/继续
 // （resumeData 断点续传）/取消/重试；digest 有则验 sha256。
@@ -156,7 +158,7 @@ final class StoreService {
         if !merged.isEmpty {
             saveCache(key, merged)
             StoreLog.hit("catalog")
-            NSLog("apkcontainer store: section=%@ count=%d src=0e04bc77",
+            NSLog("apkcontainer store: section=%@ count=%d src=0a894934",
                   id, merged.count)
             return merged
         }
@@ -218,6 +220,137 @@ final class StoreService {
         return out
     }
 
+    // MARK: 来源选择（komi 默认 / hiwiki 内置备用 / custom:<url>）
+
+    static var selectedSource: String {
+        get {
+            UserDefaults.standard.string(
+                forKey: "androidcontainer.store.source")
+                ?? "komi"
+        }
+        set {
+            UserDefaults.standard.set(
+                newValue,
+                forKey: "androidcontainer.store.source")
+            NSLog("store-source: selected=%@ src=0a894934",
+                  newValue)
+        }
+    }
+
+    /// HiWiki Android 目录（git.hiwiki.org 平台页 payload，
+    /// Nuxt devalue 引用表）。失败返回 nil，不拿 Komi 数据
+    /// 冒充；缓存只用 HiWiki 自己的。
+    func loadHiWiki(force: Bool = false) async -> [StoreApp]? {
+        let key = "hiwiki-v1"
+        if !force, fresh(key, hours: 6), let c = cached(key),
+           !c.isEmpty { return c }
+        guard let url = URL(string:
+            "https://git.hiwiki.org/zh-CN/platform/android/"
+            + "_payload.json") else { return cached(key) }
+        var req = URLRequest(url: url)
+        req.setValue("AndroidContainer/1.0.1",
+                     forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 25
+        guard let (data, resp) = try? await URLSession.shared
+            .data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let apps = Self.parseHiWikiCatalog(data),
+              !apps.isEmpty
+        else { return cached(key) }
+        saveCache(key, apps)
+        StoreLog.hit("catalog")
+        NSLog("store-source: hiwiki count=%d src=0a894934",
+              apps.count)
+        return apps
+    }
+
+    func searchHiWiki(_ query: String) async -> [StoreApp] {
+        guard let apps = await loadHiWiki() else { return [] }
+        return apps.filter {
+            $0.name.localizedCaseInsensitiveContains(query)
+                || $0.fullName
+                    .localizedCaseInsensitiveContains(query)
+                || ($0.description ?? "")
+                    .localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    /// devalue: top array, containers hold indices into it,
+    /// -1 = null. Resolve with depth cap + cycle guard.
+    static func parseHiWikiCatalog(_ data: Data) -> [StoreApp]? {
+        guard let top = try? JSONSerialization.jsonObject(
+            with: data) as? [Any], top.count > 2 else {
+            return nil
+        }
+        func resolve(_ idx: Int, _ depth: Int,
+                     _ seen: Set<Int>) -> Any? {
+            guard depth < 12, idx >= 0, idx < top.count,
+                  !seen.contains(idx) else { return nil }
+            let v = top[idx]
+            var seen = seen
+            seen.insert(idx)
+            if let dict = v as? [String: Any] {
+                var out: [String: Any] = [:]
+                for (k, ref) in dict {
+                    if let r = ref as? NSNumber {
+                        out[k] = resolve(r.intValue,
+                                         depth + 1, seen)
+                    }
+                }
+                return out
+            }
+            if let arr = v as? [Any] {
+                return arr.compactMap { el in
+                    (el as? NSNumber).flatMap {
+                        resolve($0.intValue, depth + 1, seen)
+                    }
+                }
+            }
+            return v
+        }
+        guard let root = resolve(0, 0, []) else { return nil }
+        var rows: [[String: Any]] = []
+        func findRows(_ obj: Any, _ depth: Int) {
+            guard depth < 6, rows.isEmpty else { return }
+            if let dict = obj as? [String: Any] {
+                if let r = dict["rows"] as? [[String: Any]],
+                   !r.isEmpty {
+                    rows = r
+                    return
+                }
+                for v in dict.values { findRows(v, depth + 1) }
+            } else if let arr = obj as? [Any] {
+                for v in arr { findRows(v, depth + 1) }
+            }
+        }
+        findRows(root, 0)
+        guard !rows.isEmpty else { return nil }
+        return rows.compactMap { d in
+            guard let owner = d["owner"] as? String,
+                  let repo = d["repo"] as? String,
+                  !owner.isEmpty, !repo.isEmpty else {
+                return nil
+            }
+            let category = d["category"] as? String
+            return StoreApp(
+                name: repo,
+                fullName: "\(owner)/\(repo)",
+                owner: owner,
+                avatarUrl: "https://github.com/\(owner).png"
+                    + "?size=96",
+                description: d["description"] as? String,
+                language: d["language"] as? String,
+                topics: category.map { [$0] } ?? [],
+                stars: (d["starCount"] as? NSNumber)?
+                    .intValue ?? 0,
+                license: nil,
+                htmlUrl: "https://github.com/\(owner)/\(repo)",
+                latestReleaseTag: d["latestTag"] as? String,
+                sourceHost: "github",
+                downloadURL: nil)
+        }
+    }
+
     func loadCustom(_ source: CustomSource, force: Bool = false) async -> [StoreApp]? {
         let key = "custom-" + String(abs(source.url.hashValue))
         if !force, fresh(key, hours: 6), let c = cached(key) { return c }
@@ -230,7 +363,7 @@ final class StoreService {
     private func fetchJSON(_ urlString: String) async -> [StoreApp]? {
         guard let url = URL(string: urlString) else { return nil }
         var req = URLRequest(url: url)
-        req.setValue("AndroidContainer/1.0.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("AndroidContainer/1.0.1", forHTTPHeaderField: "User-Agent")
         req.timeoutInterval = 20
         guard let (data, resp) = try? await URLSession.shared.data(for: req),
               (resp as? HTTPURLResponse)?.statusCode == 200,
@@ -325,6 +458,260 @@ final class StoreService {
         }
     }
 
+    enum AssetsResult {
+        case ok([StoreAsset], source: String)
+        case failed(reason: String)
+    }
+
+    /// Detail-page load with a specific failure reason.
+    /// GitHub anon API is 60/hour per IP; when it is
+    /// exhausted (403/429) or the network fails, fall back
+    /// to the github.com releases pages (no API quota):
+    /// /releases/latest redirects to the tag, and
+    /// /releases/expanded_assets/<tag> lists asset links.
+    func latestAssetsResult(repo: String,
+                            force: Bool = false,
+                            source: String = "komi")
+        async -> AssetsResult {
+        loadReleaseCache()
+        // HiWiki selected: only HiWiki answers (its own
+        // cache key, never Komi/GitHub data relabelled).
+        // Not in its catalog -> honest hiwiki-missing, the
+        // detail page offers switching back to Komi.
+        if source == "hiwiki" {
+            let key = repo + "#hiwiki"
+            if !force, let c = releaseCache[key],
+               Date().timeIntervalSince1970 - c.date < 3600,
+               !c.assets.isEmpty {
+                logDetail(repo, "ok", "hiwiki")
+                return .ok(c.assets, source: "hiwiki")
+            }
+            if let list = await hiwikiAssets(repo: repo),
+               !list.isEmpty {
+                releaseCache[key] = CachedRelease(
+                    date: Date().timeIntervalSince1970,
+                    assets: list)
+                saveReleaseCache()
+                logDetail(repo, "ok", "hiwiki")
+                return .ok(list, source: "hiwiki")
+            }
+            logDetail(repo, "hiwiki-missing", "hiwiki")
+            return .failed(reason: "hiwiki-missing")
+        }
+        let stale = releaseCache[repo]?.assets
+        if !force, let c = releaseCache[repo],
+           Date().timeIntervalSince1970 - c.date < 3600,
+           !c.assets.isEmpty {
+            logDetail(repo, "ok", "cache")
+            return .ok(c.assets, source: "cache")
+        }
+        let limitedUntil = UserDefaults.standard.double(
+            forKey: "androidcontainer.store.rateLimitedUntil")
+        var apiReason: String? = nil
+        if Date().timeIntervalSince1970 < limitedUntil {
+            apiReason = "rate-limited"
+        } else if let url = URL(string:
+            "https://api.github.com/repos/\(repo)/releases/latest") {
+            var req = URLRequest(url: url)
+            req.setValue("AndroidContainer/1.0.1",
+                         forHTTPHeaderField: "User-Agent")
+            req.setValue("application/vnd.github+json",
+                         forHTTPHeaderField: "Accept")
+            req.timeoutInterval = 20
+            if let (data, resp) = try? await URLSession.shared
+                .data(for: req) {
+                let http = resp as? HTTPURLResponse
+                let code = http?.statusCode ?? 0
+                if code == 403 || code == 429 {
+                    let reset = (http?.value(forHTTPHeaderField:
+                        "X-RateLimit-Reset")).flatMap(Double.init)
+                    UserDefaults.standard.set(
+                        reset ?? Date().timeIntervalSince1970 + 900,
+                        forKey:
+                        "androidcontainer.store.rateLimitedUntil")
+                    StoreLog.hit("rateLimit")
+                    apiReason = "rate-limited"
+                } else if code == 200,
+                          let obj = try? JSONSerialization
+                            .jsonObject(with: data)
+                            as? [String: Any],
+                          let assets = obj["assets"]
+                            as? [[String: Any]] {
+                    var out: [StoreAsset] = assets.compactMap { a in
+                        guard let name = a["name"] as? String,
+                              let dl = a["browser_download_url"]
+                                as? String,
+                              Self.isPackageName(name)
+                        else { return nil }
+                        return StoreAsset(
+                            name: name,
+                            size: (a["size"] as? NSNumber)?
+                                .int64Value ?? 0,
+                            url: dl,
+                            digest: a["digest"] as? String)
+                    }
+                    out.sort { score($0.name) > score($1.name) }
+                    if !out.isEmpty {
+                        releaseCache[repo] = CachedRelease(
+                            date: Date().timeIntervalSince1970,
+                            assets: out)
+                        saveReleaseCache()
+                        StoreLog.hit("releases")
+                        logDetail(repo, "ok", "api")
+                        return .ok(out, source: "api")
+                    }
+                    apiReason = "no-apk"
+                } else {
+                    apiReason = "http-\(code)"
+                }
+            } else {
+                apiReason = "network"
+            }
+        } else {
+            apiReason = "bad-repo"
+        }
+        // Static fallback (no API quota).
+        if let list = await staticAssets(repo: repo),
+           !list.isEmpty {
+            releaseCache[repo] = CachedRelease(
+                date: Date().timeIntervalSince1970, assets: list)
+            saveReleaseCache()
+            logDetail(repo, "ok", "static")
+            return .ok(list, source: "static")
+        }
+        // HiWiki backup (git.hiwiki.org, Moss 2026-12-22):
+        // catalog detail payload carries release assets with
+        // sha256; download via its gh-proxy mirror because
+        // this path runs when github.com itself failed.
+        // Repos outside its catalog 404 -> nil, no fake data.
+        if let list = await hiwikiAssets(repo: repo),
+           !list.isEmpty {
+            releaseCache[repo] = CachedRelease(
+                date: Date().timeIntervalSince1970, assets: list)
+            saveReleaseCache()
+            logDetail(repo, "ok", "hiwiki")
+            return .ok(list, source: "hiwiki")
+        }
+        if let stale, !stale.isEmpty {
+            logDetail(repo, "ok", "stale-cache")
+            return .ok(stale, source: "stale-cache")
+        }
+        let reason = apiReason ?? "network"
+        logDetail(repo, reason, "none")
+        return .failed(reason: reason)
+    }
+
+    private func logDetail(_ repo: String, _ result: String,
+                           _ source: String) {
+        NSLog("store-detail: repo=%@ result=%@ source=%@ src=0a894934",
+              repo, result, source)
+    }
+
+    private static func isPackageName(_ name: String) -> Bool {
+        let n = name.lowercased()
+        return n.hasSuffix(".apk") || n.hasSuffix(".apks")
+            || n.hasSuffix(".xapk") || n.hasSuffix(".apkm")
+    }
+
+    /// github.com release pages, no API quota. Sizes are
+    /// unknown here (0); the download still verifies by
+    /// digest when the API path provided one earlier.
+    private func staticAssets(repo: String) async -> [StoreAsset]? {
+        guard let latest = URL(string:
+            "https://github.com/\(repo)/releases/latest")
+        else { return nil }
+        var req = URLRequest(url: latest)
+        req.setValue("AndroidContainer/1.0.1",
+                     forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 20
+        guard let (_, resp) = try? await URLSession.shared
+            .data(for: req),
+              let final = resp.url,
+              final.path.contains("/releases/tag/")
+        else { return nil }
+        let tag = final.lastPathComponent
+        guard let page = URL(string:
+            "https://github.com/\(repo)/releases/expanded_assets/\(tag)")
+        else { return nil }
+        var req2 = URLRequest(url: page)
+        req2.setValue("AndroidContainer/1.0.1",
+                      forHTTPHeaderField: "User-Agent")
+        req2.timeoutInterval = 20
+        guard let (data, resp2) = try? await URLSession.shared
+            .data(for: req2),
+              (resp2 as? HTTPURLResponse)?.statusCode == 200,
+              let html = String(data: data, encoding: .utf8)
+        else { return nil }
+        var seen = Set<String>()
+        var out: [StoreAsset] = []
+        let marker = "/\(repo)/releases/download/"
+        for part in html.components(separatedBy: "href=\"") {
+            guard part.hasPrefix(marker) else { continue }
+            let path = String(part.prefix(
+                while: { $0 != "\"" && $0 != "?" }))
+            let name = (path as NSString).lastPathComponent
+                .removingPercentEncoding ?? path
+            guard Self.isPackageName(name),
+                  seen.insert(path).inserted else { continue }
+            out.append(StoreAsset(
+                name: name, size: 0,
+                url: "https://github.com" + path, digest: nil))
+        }
+        out.sort { score($0.name) > score($1.name) }
+        return out.isEmpty ? nil : out
+    }
+
+    /// HiWiki (git.hiwiki.org) repo detail payload:
+    /// /zh-CN/repo/<owner>/<repo>/_payload.json (Nuxt devalue;
+    /// asset rows appear as fileName,sizeMb,sha256,count,
+    /// originUrl string sequence). Latest release only.
+    private func hiwikiAssets(repo: String) async -> [StoreAsset]? {
+        guard let url = URL(string:
+            "https://git.hiwiki.org/zh-CN/repo/\(repo)/_payload.json")
+        else { return nil }
+        var req = URLRequest(url: url)
+        req.setValue("AndroidContainer/1.0.1",
+                     forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 20
+        guard let (data, resp) = try? await URLSession.shared
+            .data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let raw = String(data: data, encoding: .utf8)
+        else { return nil }
+        let text = raw.replacingOccurrences(of: "\\u002F",
+                                            with: "/")
+        let pattern = "\"([^\"]+\\.(?:apk|apks|xapk|apkm))\","
+            + "([0-9.]+),\"([0-9a-f]{64})\",[0-9]+,"
+            + "\"(https://github\\.com/[^\"]+/releases/"
+            + "download/[^\"]+)\""
+        guard let re = try? NSRegularExpression(pattern: pattern)
+        else { return nil }
+        let ns = text as NSString
+        var out: [StoreAsset] = []
+        var firstTag: String? = nil
+        for m in re.matches(in: text, range:
+                NSRange(location: 0, length: ns.length)) {
+            let name = ns.substring(with: m.range(at: 1))
+            let sizeMb = Double(ns.substring(with: m.range(at: 2)))
+                ?? 0
+            let sha = ns.substring(with: m.range(at: 3))
+            let origin = ns.substring(with: m.range(at: 4))
+            // .../releases/download/<tag>/<file>
+            let parts = origin.split(separator: "/")
+            guard parts.count >= 2 else { continue }
+            let tag = String(parts[parts.count - 2])
+            if firstTag == nil { firstTag = tag }
+            guard tag == firstTag else { continue }
+            out.append(StoreAsset(
+                name: name,
+                size: Int64(sizeMb * 1_000_000),
+                url: "https://gh-proxy.com/" + origin,
+                digest: "sha256:" + sha))
+        }
+        out.sort { score($0.name) > score($1.name) }
+        return out.isEmpty ? nil : out
+    }
+
     func latestAssets(repo: String) async -> [StoreAsset]? {
         loadReleaseCache()
         let stale = releaseCache[repo]?.assets
@@ -342,7 +729,7 @@ final class StoreService {
             "https://api.github.com/repos/\(repo)/releases/latest")
         else { return stale }
         var req = URLRequest(url: url)
-        req.setValue("AndroidContainer/1.0.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("AndroidContainer/1.0.1", forHTTPHeaderField: "User-Agent")
         req.setValue("application/vnd.github+json",
                      forHTTPHeaderField: "Accept")
         req.timeoutInterval = 20
@@ -465,6 +852,8 @@ struct DownloadItem: Identifiable {
     var repo: String?
     var fromLink: Bool = false
     var progress: Double = 0
+    /// Install stage line (阶段 + 百分比) while installing.
+    var stage: String?
     var state: State = .downloading
     var error: String?
     var localURL: URL?
@@ -562,7 +951,7 @@ final class DownloadManager: NSObject, ObservableObject,
         guard let item = items.first(where: { $0.id == id }),
               let url = URL(string: item.url) else { return }
         var req = URLRequest(url: url)
-        req.setValue("AndroidContainer/1.0.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("AndroidContainer/1.0.1", forHTTPHeaderField: "User-Agent")
         let task: URLSessionDownloadTask
         if let data = resumeData[id] {
             task = session.downloadTask(withResumeData: data)
@@ -716,7 +1105,7 @@ final class DownloadManager: NSObject, ObservableObject,
                        self.items[j].verifiedPackage != pkg {
                         self.setState(id, .awaitingVerify)
                         self.pendingVerifyID = id
-                        NSLog("apkcontainer store: install awaiting verify %@ src=0e04bc77", pkg)
+                        NSLog("apkcontainer store: install awaiting verify %@ src=0a894934", pkg)
                         return
                     }
                     self.performInstall(
@@ -759,7 +1148,15 @@ final class DownloadManager: NSObject, ObservableObject,
                     apkURL: base, splitURLs: splits,
                     registry: registry,
                     allowLockedOverwrite:
-                        item.verifiedPackage == pkg) { _, _ in }
+                        item.verifiedPackage == pkg) { value, text in
+                    Task { @MainActor in
+                        if let i = self.items.firstIndex(
+                            where: { $0.id == id }) {
+                            self.items[i].progress = value
+                            self.items[i].stage = text
+                        }
+                    }
+                }
                 if let repo = item.repo {
                     StoreService.shared.recordInstalled(
                         repo: repo, packageName: record.packageName)
@@ -775,7 +1172,7 @@ final class DownloadManager: NSObject, ObservableObject,
                 await MainActor.run {
                     self.setState(id, .awaitingVerify)
                     self.pendingVerifyID = id
-                    NSLog("apkcontainer store: install awaiting verify %@ src=0e04bc77", pkg)
+                    NSLog("apkcontainer store: install awaiting verify %@ src=0a894934", pkg)
                 }
             } catch {
                 await MainActor.run {

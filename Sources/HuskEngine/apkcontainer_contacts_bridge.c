@@ -32,7 +32,7 @@ static bool ct_on(void)
 {
     if (tl_perm_contacts()) return true;
     if (!atomic_exchange(&g_off_logged, 1))
-        tl_log_line("contacts: switch off (default), blocked mask=%u src=0e04bc77",
+        tl_log_line("contacts: switch off (default), blocked mask=%u src=0a894934",
                     tl_permissions_get());
     return false;
 }
@@ -50,7 +50,7 @@ NAT(C_fetch)
     buf[0] = 0;
     int n = apkcontainer_contacts_fetch(buf, cap);
     atomic_fetch_add(&g_fetch, 1);
-    tl_log_line("contacts: fetch bytes=%d src=0e04bc77", n);
+    tl_log_line("contacts: fetch bytes=%d src=0a894934", n);
     *ret = L(dvm_new_string_utf8(n < 0 ? "" : buf));
     free(buf);
     return true;
@@ -75,7 +75,7 @@ NAT(C_save)
     if (!ct_on() || !&apkcontainer_contacts_save) { *ret = I(-1); return true; }
     int id = apkcontainer_contacts_save(S(a[0].l));
     if (id > 0) atomic_fetch_add(&g_save, 1);
-    tl_log_line("contacts: save id=%d src=0e04bc77", id);
+    tl_log_line("contacts: save id=%d src=0a894934", id);
     *ret = I(id);
     return true;
 }
@@ -94,7 +94,7 @@ NAT(C_logProof)
 {
     (void)self; (void)a;
     tl_log_line("contacts-guest-native: mask=%u fetch=%lu save=%lu "
-                "delete=%lu src=0e04bc77",
+                "delete=%lu src=0a894934",
                 tl_permissions_get(),
                 atomic_load(&g_fetch), atomic_load(&g_save),
                 atomic_load(&g_delete));

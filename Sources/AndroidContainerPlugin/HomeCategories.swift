@@ -56,7 +56,7 @@ final class HomeCategoryStore: ObservableObject {
         let c = HomeCategory(id: UUID().uuidString, name: n)
         categories.append(c)
         save()
-        NSLog("apkcontainer category: create name=%@ total=%d src=0e04bc77",
+        NSLog("apkcontainer category: create name=%@ total=%d src=0a894934",
               n, categories.count)
         return c
     }
@@ -71,7 +71,7 @@ final class HomeCategoryStore: ObservableObject {
         else { return }
         categories[i].name = n
         save()
-        NSLog("apkcontainer category: rename name=%@ total=%d src=0e04bc77",
+        NSLog("apkcontainer category: rename name=%@ total=%d src=0a894934",
               n, categories.count)
     }
 
@@ -84,7 +84,7 @@ final class HomeCategoryStore: ObservableObject {
         }
         assignments = assignments.filter { !$0.value.isEmpty }
         save()
-        NSLog("apkcontainer category: delete name=%@ total=%d src=0e04bc77",
+        NSLog("apkcontainer category: delete name=%@ total=%d src=0a894934",
               c.name, categories.count)
     }
 
@@ -109,7 +109,7 @@ final class HomeCategoryStore: ObservableObject {
         }
         save()
         let name = categories.first { $0.id == categoryID }?.name ?? "?"
-        NSLog("apkcontainer category: assign pkg=%@ cat=%@ on=%d src=0e04bc77",
+        NSLog("apkcontainer category: assign pkg=%@ cat=%@ on=%d src=0a894934",
               package, name, on ? 1 : 0)
     }
 }

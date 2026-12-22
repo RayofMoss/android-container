@@ -5,7 +5,7 @@ import SwiftUI
 // RayofMoss/android-container 的 Release（releases/latest
 // API 形状，与宿主 manifest updateURL 同一地址）；源可在
 // 设置里改，存 settings.json（PluginSettings.updateSource）。
-// 外部版本固定 1.0.0，宿主只认 SemVer 变大，所以同版新包
+// 外部版本 1.0.1，宿主按 SemVer 变大提示更新；同版新包
 // 靠这里比对：远端 update-manifest.json 的 build 标识与
 // 本地 PluginVersion.buildID、运行包/极客包 sha256 与本
 // 体内嵌哈希。无新版明说已是最新；源未配置/网络失败明说
@@ -17,8 +17,8 @@ enum UpdateSource {
         + "android-container/releases/latest"
     static let releaseBase =
         "https://github.com/RayofMoss/android-container"
-        + "/releases/download/v1.0.0/"
-    static let bodyAsset = "AndroidContainer-1.0.0.gnoixplugin"
+        + "/releases/download/v1.0.1/"
+    static let bodyAsset = "AndroidContainer-1.0.1.gnoixplugin"
     static let manifestAsset = "update-manifest.json"
     static var defaultBodyURL: String {
         releaseBase + bodyAsset
@@ -40,6 +40,10 @@ struct UpdateInfo: Equatable {
     var bodyDiff: Bool
     var runtimeDiff: Bool
     var geekDiff: Bool
+    var runtimeSHA: String?
+    var geekSHA: String?
+    var runtimeSize: Int?
+    var geekSize: Int?
     var isNew: Bool { bodyDiff || runtimeDiff || geekDiff }
 }
 
@@ -70,7 +74,7 @@ final class UpdateChecker: ObservableObject {
             + "remote=\(remote) ver=\(version) "
             + "runtime=\(runtime) geek=\(geek) "
             + "result=\(result) reason=\(reason) "
-            + "src=0e04bc77"
+            + "src=0a894934"
         NSLog("%@", line)
         let url = PluginHome.logsDirectory
             .appendingPathComponent("update-check.log")
@@ -121,7 +125,7 @@ final class UpdateChecker: ObservableObject {
             url: url,
             cachePolicy: .reloadIgnoringLocalCacheData,
             timeoutInterval: 15)
-        request.setValue("AndroidContainer/1.0.0",
+        request.setValue("AndroidContainer/1.0.1",
                          forHTTPHeaderField: "User-Agent")
         if url.host == "api.github.com" {
             request.setValue("application/vnd.github+json",
@@ -257,10 +261,22 @@ final class UpdateChecker: ObservableObject {
             geekURL: geek.url,
             bodyDiff: versionNewer
                 || remoteBuild != PluginVersion.buildID,
+            // Pack diff is against the installed pack
+            // hash (embedded hash when none installed),
+            // so a pack-only update is detected even
+            // when the body is current.
             runtimeDiff: runtime.sha != nil
-                && runtime.sha != RuntimePack.expectedSHA256,
+                && runtime.sha!.lowercased()
+                    != (RuntimePack.installedSHA256
+                        ?? RuntimePack.expectedSHA256),
             geekDiff: geek.sha != nil
-                && geek.sha != GeekPack.expectedSHA256)
+                && geek.sha!.lowercased()
+                    != (GeekPack.installedSHA256
+                        ?? GeekPack.expectedSHA256),
+            runtimeSHA: runtime.sha,
+            geekSHA: geek.sha,
+            runtimeSize: runtime.size,
+            geekSize: geek.size)
         let runtimeState = runtime.sha == nil ? "unknown"
             : (info.runtimeDiff ? "diff" : "match")
         let geekState = geek.sha == nil ? "unknown"
@@ -331,30 +347,39 @@ struct UpdateCheckSection: View {
                 .disabled(checking)
             }
             if case .newVersion(let info) = checker.state {
+                // Body, run pack and geek pack update
+                // independently: each diff gets its own
+                // download button, pack downloads verify
+                // against the manifest hash.
                 if info.bodyDiff, let url = info.bodyURL {
                     Button(T("下载新版本体")) { openURL(url) }
                 }
-                if !info.bodyDiff && info.runtimeDiff,
+                if info.runtimeDiff,
                    let url = info.runtimeURL {
-                    Button(T("下载运行包")) {
+                    Button(T("下载新版运行包")) {
+                        if let sha = info.runtimeSHA {
+                            RuntimePack.acceptUpdate(
+                                sha256: sha,
+                                bytes: info.runtimeSize)
+                        }
                         RuntimePack.downloadURLText =
                             url.absoluteString
-                        RuntimePackManager.shared.start()
+                        RuntimePackManager.shared
+                            .start(forceUpdate: true)
                     }
                 }
-                if !info.bodyDiff && info.geekDiff,
-                   let url = info.geekURL {
-                    Button(T("下载极客包")) {
+                if info.geekDiff, let url = info.geekURL {
+                    Button(T("下载新版极客包")) {
+                        if let sha = info.geekSHA {
+                            GeekPack.acceptUpdate(
+                                sha256: sha,
+                                bytes: info.geekSize)
+                        }
                         GeekPack.downloadURLText =
                             url.absoluteString
-                        RuntimePackManager.geek.start()
+                        RuntimePackManager.geek
+                            .start(forceUpdate: true)
                     }
-                }
-                if info.bodyDiff
-                    && (info.runtimeDiff || info.geekDiff) {
-                    Text(T("运行包/极客包随新版本体一起更新"))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
                 }
             }
             TextField(T("更新源"), text: $sourceText)
@@ -385,7 +410,14 @@ struct UpdateCheckSection: View {
         case .upToDate:
             return T("已是最新 ") + PluginVersion.current
         case .newVersion(let info):
+            var parts: [String] = []
+            if info.bodyDiff { parts.append(T("本体")) }
+            if info.runtimeDiff { parts.append(T("运行包")) }
+            if info.geekDiff { parts.append(T("极客包")) }
             return T("有新版本 ") + info.remoteVersion
+                + (parts.isEmpty ? ""
+                   : "（" + parts.joined(separator: "、")
+                     + T("有更新）"))
         case .failed(let message):
             return message
         }

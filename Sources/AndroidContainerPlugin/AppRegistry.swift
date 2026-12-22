@@ -22,7 +22,7 @@ struct InstalledApp: Codable, Identifiable, Equatable {
     var dataUUID: String
     let installedAt: Date
     /// 图标在登记目录里的文件名（无图标为 nil）。
-    let iconFile: String?
+    var iconFile: String?
     /// W7：按应用覆盖全局设置。nil = 跟随全局；true/false = 只对这个应用开/关。
     /// 可选字段带默认值，旧版 installed-apps.json（无此键）仍能解出 nil。
     var jitOverride: Bool? = nil

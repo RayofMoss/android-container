@@ -26,7 +26,7 @@ import UIKit
 //   轮询 sceneVC 拿 PID，先给宿主自己挂载留 1.5 秒（模板状态文件
 //   显示 CS_DEBUGGED 已置位就不再重复 attach），没挂上就调桥
 //   enableJITForPID；模板把 prewarm 推迟到直挂结果或 CS_DEBUGGED
-//   置位之后（最多等 25 秒，超时降级 AOT）。这样时序从竞速变成
+//   置位之后（无回环不等；有回环最多等 12 秒，超时降级 AOT）。这样时序从竞速变成
 //   确定时序，不用外部 StikDebug 应用。手动直挂（W16）保留给
 //   已启动会话验链，但那次启动的 prewarm 已跑过，仍是 AOT。
 //   前置不变：配对文件已导入 + 回环已连接，缺一桥会原话报错，
@@ -174,7 +174,7 @@ enum DirectJITService {
 
         // ① 等 PID 出现（只用 sceneVC 路，日志/libproc 太慢不适合抢时序）。
         var pid: pid_t = 0
-        while Date().timeIntervalSince(started) < 10.0 {
+        while Date().timeIntervalSince(started) < 5.0 {
             if let found = sceneVCPIDs()[app.dataUUID],
                found > 0, found != getpid() {
                 pid = found
@@ -183,7 +183,7 @@ enum DirectJITService {
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
         guard pid > 0 else {
-            let reason = T("10 秒内没等到多任务子进程 PID（宿主可能没新建会话）")
+            let reason = T("5 秒内没等到多任务子进程 PID（宿主可能没新建会话）")
             NSLog("androidcontainer: autojit %@ app=%@ reqID=%@",
                   reason, app.folderName, String(requestID.prefix(8)))
             JITAttachFile.writeResult(state: "failed", requestID: requestID,
@@ -232,18 +232,17 @@ enum DirectJITService {
             return nil
         }
 
-        // ③ 调桥直挂。W38：瞬时失败（Connection reset / TXM 未
-        // 确认 / 超时）最多重试到第 4 次，退避 0.7/1.4/2.8 秒，
-        // 且只在启动后 10 秒内开始新一次（模板最多等 25 秒，
-        // 桥单次 15 秒超时，留出余量；W37 两次都 Connection
+        // ③ 调桥直挂。瞬时失败（Connection reset / TXM 未
+        // 确认）最多重试 1 次，退避 0.7 秒，且只在启动后
+        // 4 秒内开始新一次（模板最多等 12 秒，桥单次 8 秒
+        // 超时；误判有回环也不让用户久等。W37 两次都 Connection
         // reset 后走 AOT，帧率上限被解释器压住）。配对文件/
         // DDI/开发者模式/桥缺失这类秒级重试不会好的错误立即
         // 停，不让用户白等。每次调桥前复核 PID 仍是该应用的
         // sceneVC 进程，防客退出后 PID 被复用、挂到别的进程上。
         var lastError = T("未知错误")
-        let backoffNs: [UInt64] = [700_000_000, 1_400_000_000,
-                                   2_800_000_000]
-        for attempt in 1...4 {
+        let backoffNs: [UInt64] = [700_000_000]
+        for attempt in 1...2 {
             guard sceneVCPIDs()[app.dataUUID] == pid else {
                 lastError = T("子进程已退出或 PID 已变更，未直挂")
                 NSLog("androidcontainer: autojit %@ PID=%d app=%@",
@@ -272,8 +271,8 @@ enum DirectJITService {
                                 "ServiceNotFound", T("开发者模式"),
                                 "DDI", T("未提供"), T("缺少方法")]
                 .contains { lastError.contains($0) }
-            if attempt < 4, !nonRetryable,
-               Date().timeIntervalSince(started) < 10.0 {
+            if attempt < 2, !nonRetryable,
+               Date().timeIntervalSince(started) < 4.0 {
                 try? await Task.sleep(
                     nanoseconds: backoffNs[attempt - 1])
                 // 重试前再看一眼：宿主可能这时挂上了。
@@ -306,13 +305,31 @@ enum DirectJITService {
     // MARK: - 回环探针/拨号（W15 抄入，W17 随外部流程删除搬到这里）
 
     /// 测一次回环（后台线程跑，不挡界面）：10.7.0.1 / 10.7.1.1 ×
-    /// 端口 62078 / 49152，0.25 秒超时。返回通了的地址，都不通 nil。
+    /// 端口 62078 / 49152 四路并行，单路 0.3 秒超时，整探
+    /// 最多约 0.3 秒。返回通了的地址，都不通 nil。启动路径
+    /// 靠它决定等不等 JIT，无回环立刻走 AOT 不等待。
     static func probeLoopback() async -> String? {
         await Task.detached(priority: .userInitiated) {
+            let group = DispatchGroup()
+            let lock = NSLock()
+            var found: String?
             for host in ["10.7.0.1", "10.7.1.1"] {
-                if isHostPortReachable(host: host) { return host }
+                for port in [62078, 49152] {
+                    group.enter()
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        if isHostPortReachable(
+                            host: host, ports: [port],
+                            timeoutSeconds: 0.3) {
+                            lock.lock()
+                            if found == nil { found = host }
+                            lock.unlock()
+                        }
+                        group.leave()
+                    }
+                }
             }
-            return nil
+            group.wait()
+            return found
         }.value
     }
 
@@ -606,7 +623,7 @@ enum DirectJITService {
         typealias Done = @convention(block) (Bool, String?) -> Void
         typealias Fn = @convention(c) (AnyObject, Selector, pid_t, @escaping Done) -> Void
         let fn = unsafeBitCast(method_getImplementation(m), to: Fn.self)
-        // 桥 completion 加 15 秒超时：桥永不回调时不能让 busy 永久
+        // 桥 completion 加 8 秒超时：桥永不回调时不能让 busy 永久
         // 占用、之后每次启动都等满。超时后桥迟到回调被 OnceBox 吞掉，
         // 不重复 resume。
         final class OnceBox: @unchecked Sendable {
@@ -622,10 +639,10 @@ enum DirectJITService {
         }
         let once = OnceBox()
         return await withCheckedContinuation { cont in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 15.0) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) {
                 if once.claim() {
-                    NSLog("androidcontainer: directjit PID %d 桥 15 秒未回调，超时", pid)
-                    cont.resume(returning: (false, T("宿主桥 15 秒未回调（隧道可能卡住），请确认回环已连接后重试")))
+                    NSLog("androidcontainer: directjit PID %d 桥 8 秒未回调，超时", pid)
+                    cont.resume(returning: (false, T("宿主桥 8 秒未回调（隧道可能卡住），请确认回环已连接后重试")))
                 }
             }
             fn(cls, sel, pid) { ok, err in

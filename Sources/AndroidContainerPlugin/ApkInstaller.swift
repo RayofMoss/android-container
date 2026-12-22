@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import HuskEngine
 import UIKit
@@ -11,12 +12,14 @@ import UIKit
 // 证书红线：p12 与密码只从宿主 UserDefaults 读进内存，传给 Husk 签名函数；
 // 不记日志（连“有/无密码”之外的任何内容都不记）、不写任何文件，
 // 不落盘到插件目录内外任何地方。签完即释放。
-// 签名身份：宿主 bundle ID cn.oily.gnoix.LSNKZ9QV8B（dyld 要求与宿主同
-// Team ID 才能加载；见 husk-tl-codesign.h 对 ident 的说明）。
+// 签名身份：宿主 bundle ID + 当前证书团队号（dyld 要求与宿主同
+// Team ID 才能加载；团队号不写死，见 loadSigningCredentials）。
 
 enum ApkInstallError: Error, LocalizedError {
     case noCertificate
-    case wrongTeam(String)
+    case wrongTeam(String, String)
+    case certUnreadable
+    case certExpired
     case noTemplate
     case aotFailed(String)
     case signatureMismatch
@@ -27,8 +30,15 @@ enum ApkInstallError: Error, LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .noCertificate: return T("宿主里没有证书：请先在 Gnoix 里导入证书")
-        case .wrongTeam(let team): return T("证书团队号不对：") + "\(team)"
+        case .noCertificate:
+            return T("没读到证书：请先在 Gnoix 容器页导入你自己的证书，再回来安装")
+        case .wrongTeam(let team, let host):
+            return T("证书团队号不对：") + "\(team)"
+                + T("（宿主 ") + "\(host)" + T("）")
+        case .certUnreadable:
+            return T("证书读不出团队号：请在 Gnoix 里重新导入证书")
+        case .certExpired:
+            return T("证书已过期：请在 Gnoix 里换新证书")
         case .noTemplate: return T("插件包里没有 Template.app")
         case .aotFailed(let why): return T("AOT 转换失败：") + "\(why)"
         case .signatureMismatch:
@@ -43,14 +53,20 @@ enum ApkInstallError: Error, LocalizedError {
 }
 
 enum ApkInstaller {
-    static let hostBundleID = "cn.oily.gnoix.LSNKZ9QV8B"
-    static let expectedTeamID = "LSNKZ9QV8B"
+    /// Signing identity base. The team suffix is NOT
+    /// hardcoded: it comes from the host's current
+    /// certificate (see loadSigningCredentials). The old
+    /// hardcoded team rejected every install after the
+    /// host was re-signed with a different certificate,
+    /// even though signing with the host's own current
+    /// cert is exactly what dyld requires.
+    static let hostBundleBase = "cn.oily.gnoix"
     /// W25：当前模板版本/戳。安装与自动模板更新共用，容器
     /// Info.plist 的 HuskBuildCommit 与此不一致即视为旧模板。
     static let geekTemplateStamp =
-        "android-container-1.0.0-0e04bc77"
+        "android-container-1.0.1-52259de0"
     static let cleanTemplateStamp =
-        "android-container-1.0.0-0e04bc77-clean"
+        "android-container-1.0.1-52259de0-clean"
     #if ANDROID_GEEK
     /// Single body: stamp follows the selected edition, so
     /// switching edition template-updates installed apps
@@ -61,12 +77,12 @@ enum ApkInstaller {
     }
     static var currentTemplateVersion: String {
         EditionStore.isGeekSelected
-            ? "1.0.0-0e04bc77" : "1.0.0-0e04bc77-clean"
+            ? "1.0.1-52259de0" : "1.0.1-52259de0-clean"
     }
     #else
-    static let currentTemplateVersion = "1.0.0-0e04bc77-clean"
+    static let currentTemplateVersion = "1.0.1-52259de0-clean"
     static let currentTemplateStamp =
-        "android-container-1.0.0-0e04bc77-clean"
+        "android-container-1.0.1-52259de0-clean"
     #endif
     static let currentTemplateBuildDate = "2026-12-21"
 
@@ -75,39 +91,264 @@ enum ApkInstaller {
     struct SigningCredentials {
         let p12: Data
         let password: String
+        /// Team ID read from the certificate subject OU
+        /// (in memory only; never logged in full with
+        /// any other credential material).
+        let teamID: String
+        /// Codesign ident: host bundle base + team.
+        let ident: String
+        /// Names the certificate (hash prefix of the p12
+        /// bytes) for the AOT cache signer tag. Stable across
+        /// template/build updates, so cached signed dylibs
+        /// survive them; changes only with the certificate.
+        /// Never logged.
+        let certTag: String
     }
 
-    /// 从宿主 UserDefaults 读证书进内存并验团队号。
+    /// One prepare run's accounting for the install: log line.
+    struct AOTOutcome {
+        let count: Int
+        let cacheHit: Int
+        let cacheMiss: Int
+        let parallel: Int
+        let libs: Int
+        let aotMs: Int
+        let convertMs: Int
+        let signMs: Int
+    }
+
+    /// Shared cross-app AOT cache (signed dylibs by content
+    /// hash): survives reinstall and template update, reused
+    /// by every app shipping the same library.
+    static var aotCacheDirectory: URL {
+        let dir = PluginHome.directory
+            .appendingPathComponent("AOTCache", isDirectory: true)
+        try? FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// Cap the shared cache: oldest entries go first.
+    static func pruneAOTCache(limitBytes: Int64 = 512 << 20) {
+        let fm = FileManager.default
+        let dir = aotCacheDirectory
+        guard let names = try? fm.contentsOfDirectory(
+            atPath: dir.path) else { return }
+        var entries: [(url: URL, size: Int64, mtime: Date)] = []
+        var total: Int64 = 0
+        for name in names where name.hasSuffix(".dylib") {
+            let url = dir.appendingPathComponent(name)
+            let attrs = try? fm.attributesOfItem(atPath: url.path)
+            let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+            let mtime = attrs?[.modificationDate] as? Date
+                ?? .distantPast
+            entries.append((url, size, mtime))
+            total += size
+        }
+        guard total > limitBytes else { return }
+        for entry in entries.sorted(by: { $0.mtime < $1.mtime }) {
+            if total <= limitBytes { break }
+            try? fm.removeItem(at: entry.url)
+            try? fm.removeItem(atPath: entry.url.path + ".signer")
+            try? fm.removeItem(atPath: entry.url.path + ".sha")
+            total -= entry.size
+        }
+    }
+
+    static func isTeamID(_ value: String) -> Bool {
+        value.count == 10 && value.allSatisfy {
+            $0.isUppercase || $0.isNumber
+        }
+    }
+
+    /// Host's current team, from host-owned records
+    /// only: the team the host stored when the cert was
+    /// saved, the bundle-id team suffix, or the embedded
+    /// provisioning profile. nil = unknown; then the
+    /// certificate's own team is accepted as-is instead
+    /// of comparing against a hardcoded value.
+    static func hostTeamID() -> (team: String,
+                                 source: String)? {
+        if let stored = UserDefaults.standard.string(
+            forKey: "LCCertificateTeamID"),
+           isTeamID(stored) {
+            return (stored, "stored")
+        }
+        if let bundleID = Bundle.main.bundleIdentifier,
+           let last = bundleID.split(separator: ".").last,
+           isTeamID(String(last)) {
+            return (String(last), "bundle")
+        }
+        if let url = Bundle.main.url(
+            forResource: "embedded",
+            withExtension: "mobileprovision"),
+           let data = try? Data(contentsOf: url),
+           let text = String(data: data,
+                             encoding: .isoLatin1),
+           let range = text.range(
+               of: "<key>TeamIdentifier</key>") {
+            let tail = text[range.upperBound...]
+            if let open = tail.range(of: "<string>"),
+               let close = tail.range(
+                   of: "</string>",
+                   range: open.upperBound..<tail.endIndex) {
+                let team = String(
+                    tail[open.upperBound..<close.lowerBound])
+                if isTeamID(team) {
+                    return (team, "profile")
+                }
+            }
+        }
+        return nil
+    }
+
+    /// 证书多路回退读取。宿主证书有多份留存：UD 主槽
+    /// LCCertificateData、Documents/cert.p12+pass.txt
+    /// (LC 标准文件)、UD .prev 备份槽。只读 UD 主槽
+    /// 时，主槽被清/未同步就误报「宿主里没有证书」
+    /// (真机装 com.app.market 形态)，而文件里明明有。
+    /// 依次试每路数据 × 候选密码，首个能解出团队号、
+    /// 未过期、与宿主团队一致的胜出；全落空才报无证书。
+    /// 凭据只在进程内：不落盘、不进日志（只记来源）。
     static func loadSigningCredentials() throws -> SigningCredentials {
         let defaults = UserDefaults.standard
-        guard let p12 = defaults.data(forKey: "LCCertificateData"), !p12.isEmpty else {
-            // w71: no credential -> clear prompt, no crash, and
-            // no unsigned container is installed as if it worked.
-            NSLog("apkcontainer AOT凭证=无 降级=提示不装 src=0e04bc77")
+        let docs = FileManager.default.urls(
+            for: .documentDirectory,
+            in: .userDomainMask).first
+        func validP12(_ data: Data?) -> Data? {
+            guard let data, data.count >= 500,
+                  data.first == 0x30 else { return nil }
+            return data
+        }
+        var sources: [(name: String, data: Data)] = []
+        if let data = validP12(defaults.data(
+            forKey: "LCCertificateData")) {
+            sources.append(("ud", data))
+        } else if let b64 = defaults.string(
+            forKey: "LCCertificateData"),
+                  let data = validP12(Data(
+                      base64Encoded: b64)) {
+            sources.append(("ud-base64", data))
+        }
+        if let docs,
+           let data = validP12(try? Data(contentsOf:
+               docs.appendingPathComponent("cert.p12"))) {
+            sources.append(("file", data))
+        }
+        if let data = validP12(defaults.data(
+            forKey: "LCCertificateData.prev")) {
+            sources.append(("prev", data))
+        }
+        guard !sources.isEmpty else {
+            NSLog("apkcontainer cert: result=missing sources=0 src=0a894934")
             throw ApkInstallError.noCertificate
         }
-        // 密码可能为空串；只传进签名函数，不记、不存。
-        let password = defaults.string(forKey: "LCCertificatePassword") ?? ""
-        // 验团队号（只记团队号，不记证书其他内容）。
-        let team = try p12.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> String in
-            var teamBuf = [CChar](repeating: 0, count: 32)
-            var notAfter: Double = 0
-            var errBuf = [CChar](repeating: 0, count: 256)
-            let ok = password.withCString { cPass in
-                husk_p12_info(raw.baseAddress?.assumingMemoryBound(to: UInt8.self), p12.count,
-                              cPass, &teamBuf, teamBuf.count, &notAfter, &errBuf, errBuf.count)
+        var passwords: [String] = []
+        func addPassword(_ value: String?) {
+            guard let value, !passwords.contains(value)
+            else { return }
+            passwords.append(value)
+        }
+        addPassword(defaults.string(
+            forKey: "LCCertificatePassword"))
+        if let docs {
+            addPassword((try? String(
+                contentsOf: docs.appendingPathComponent(
+                    "pass.txt"), encoding: .utf8))?
+                .trimmingCharacters(
+                    in: .whitespacesAndNewlines))
+        }
+        addPassword(defaults.string(
+            forKey: "LCCertificatePassword.prev"))
+        addPassword("")
+        addPassword("password")
+
+        let host = hostTeamID()
+        var sawMismatch: (team: String, host: String)?
+        var sawExpired = false
+        var sawUnreadable = false
+        for source in sources {
+            for password in passwords {
+                var notAfter: Double = 0
+                var team = ""
+                let ok = source.data.withUnsafeBytes {
+                    (raw: UnsafeRawBufferPointer) -> Bool in
+                    var teamBuf = [CChar](
+                        repeating: 0, count: 32)
+                    var errBuf = [CChar](
+                        repeating: 0, count: 256)
+                    let ok = password.withCString { cPass in
+                        husk_p12_info(
+                            raw.baseAddress?
+                                .assumingMemoryBound(
+                                    to: UInt8.self),
+                            source.data.count, cPass,
+                            &teamBuf, teamBuf.count,
+                            &notAfter,
+                            &errBuf, errBuf.count)
+                    }
+                    if ok {
+                        team = String(cString: teamBuf)
+                    }
+                    return ok
+                }
+                guard ok, isTeamID(team) else {
+                    if ok { sawUnreadable = true }
+                    continue
+                }
+                if notAfter > 0,
+                   notAfter
+                       < Date().timeIntervalSince1970 {
+                    sawExpired = true
+                    continue
+                }
+                if let host, host.team != team {
+                    sawMismatch = (team, host.team)
+                    continue
+                }
+                NSLog("apkcontainer cert: result=ok source=%@ host=%@ src=0a894934",
+                      source.name, host?.source ?? "cert-only")
+                if let hostExec = Bundle.main.executablePath {
+                    _ = husk_codesign_chain_from_executable(
+                        hostExec)
+                }
+                // Cache signer fingerprint: different
+                // people's certificates never share
+                // signed AOT cache entries.
+                let tag = "cert-" + SHA256.hash(
+                    data: source.data).prefix(16)
+                    .map { String(format: "%02x", $0) }
+                    .joined()
+                var base = Bundle.main.bundleIdentifier
+                    ?? hostBundleBase
+                if let last = base.split(
+                    separator: ".").last,
+                   isTeamID(String(last)) {
+                    base = String(
+                        base.dropLast(last.count + 1))
+                }
+                return SigningCredentials(
+                    p12: source.data, password: password,
+                    teamID: team,
+                    ident: base + "." + team,
+                    certTag: tag)
             }
-            guard ok else { throw ApkInstallError.noCertificate }
-            return String(cString: teamBuf)
         }
-        guard team == expectedTeamID else {
-            throw ApkInstallError.wrongTeam(team)
+        if let sawMismatch {
+            NSLog("apkcontainer cert: result=team-mismatch sources=%d src=0a894934",
+                  sources.count)
+            throw ApkInstallError.wrongTeam(
+                sawMismatch.team, sawMismatch.host)
         }
-        // 把宿主可执行文件的证书链带进后续签名（p12 只有叶子证书时仍可信）。
-        if let hostExec = Bundle.main.executablePath {
-            _ = husk_codesign_chain_from_executable(hostExec)
+        if sawExpired {
+            NSLog("apkcontainer cert: result=expired sources=%d src=0a894934",
+                  sources.count)
+            throw ApkInstallError.certExpired
         }
-        return SigningCredentials(p12: p12, password: password)
+        NSLog("apkcontainer cert: result=unreadable sources=%d src=0a894934",
+              sources.count)
+        _ = sawUnreadable
+        throw ApkInstallError.certUnreadable
     }
 
     /// 插件 framework 内的 Template.app（新模板骨架）。
@@ -128,7 +369,8 @@ enum ApkInstaller {
     @discardableResult
     static func prepareAOTAndSign(containerURL: URL, apkURL: URL,
                                   info: ApkInfo,
-                                  credentials: SigningCredentials) throws -> Int {
+                                  credentials: SigningCredentials,
+                                  aotProgress: ((Int, Int) -> Void)? = nil) throws -> AOTOutcome {
         let fm = FileManager.default
         let cacheDir = containerURL.appendingPathComponent("Frameworks", isDirectory: true)
         try fm.createDirectory(at: cacheDir, withIntermediateDirectories: true)
@@ -156,14 +398,40 @@ enum ApkInstaller {
         }
         let p12 = credentials.p12
         let password = credentials.password
+        // Progress box: the C callback fires on worker threads
+        // as each library finishes (done/total).
+        final class ProgressBox {
+            let handler: ((Int, Int) -> Void)?
+            init(_ handler: ((Int, Int) -> Void)?) {
+                self.handler = handler
+            }
+        }
+        let box = ProgressBox(aotProgress)
+        let boxPtr = Unmanaged.passRetained(box).toOpaque()
+        defer { Unmanaged<ProgressBox>.fromOpaque(boxPtr).release() }
+        let callback: @convention(c) (UnsafeMutableRawPointer?,
+                                      Int32, Int32,
+                                      UnsafePointer<CChar>?) -> Void = {
+            user, done, total, _ in
+            guard let user else { return }
+            let box = Unmanaged<ProgressBox>.fromOpaque(user)
+                .takeUnretainedValue()
+            box.handler?(Int(done), Int(total))
+        }
+        var stats = tl_aot_stats()
+        let aotStarted = Date()
         let aotCount = try p12.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Int in
             var errBuf = [CChar](repeating: 0, count: 512)
             let count = password.withCString { cPass in
                 aotInputs.withCStringArray { cInputs in
-                    husk_aot_prepare(cInputs, Int32(aotInputs.count), cacheDir.path,
-                                     raw.baseAddress?.assumingMemoryBound(to: UInt8.self), p12.count,
-                                     cPass, currentTemplateVersion, hostBundleID, nil, nil,
-                                     &errBuf, errBuf.count)
+                    husk_aot_prepare2(cInputs, Int32(aotInputs.count),
+                                      cacheDir.path,
+                                      aotCacheDirectory.path,
+                                      raw.baseAddress?.assumingMemoryBound(to: UInt8.self), p12.count,
+                                      cPass, credentials.certTag,
+                                      credentials.ident, callback, boxPtr,
+                                      &stats,
+                                      &errBuf, errBuf.count)
                 }
             }
             guard count >= 0 else {
@@ -172,6 +440,7 @@ enum ApkInstaller {
             }
             return Int(count)
         }
+        let aotMs = Int(Date().timeIntervalSince(aotStarted) * 1000)
         // AOT 校验：APK 内每个 arm64 .so 与核心运行包库
         // （libjavacore/libopenjdk/libicu_jni，tl_dvm_load_natives
         // 直接加载）都必须有对应 dylib，只按文件名后缀匹配；
@@ -191,9 +460,9 @@ enum ApkInstaller {
         // Mono/Xamarin is 不支持, never presented as runnable.
         let proofURL = cacheDir.appendingPathComponent("aot-proof.txt")
         let engineLine = "engine: kind=\(info.engineKind) "
-            + "grade=\(info.engineGrade) render=partial src=0e04bc77\n"
+            + "grade=\(info.engineGrade) render=partial src=0a894934\n"
             + "shim: table=459 real=275 degraded=184 "
-            + "system=434 src=0e04bc77\n"
+            + "system=434 src=0a894934\n"
         if let handle = try? FileHandle(forWritingTo: proofURL) {
             try? handle.seekToEnd()
             try? handle.write(contentsOf: Data(engineLine.utf8))
@@ -201,30 +470,72 @@ enum ApkInstaller {
         } else {
             try? Data(engineLine.utf8).write(to: proofURL)
         }
-        NSLog("apkcontainer engine: kind=%@ grade=%@ src=0e04bc77",
+        NSLog("apkcontainer engine: kind=%@ grade=%@ src=0a894934",
               info.engineKind, info.engineGrade)
-        // 签名：模板主可执行文件 + libANGLE + 全部 AOT dylib。
-        let signTargets: [URL] = [containerURL.appendingPathComponent("ContainerTemplate")]
-            + [containerURL.appendingPathComponent("libANGLE-shared.dylib")]
-            + ((try? fm.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: nil)) ?? [])
-                .filter { $0.pathExtension == "dylib" }
+        // 签名：模板主可执行文件 + libANGLE。AOT dylib 在
+        // 转换时已签名（缓存命中也是已签名件），不再逐个重签
+        // ——旧路径每库签两遍，是安装慢的一半。
+        let signStarted = Date()
+        let signTargets: [URL] = [containerURL.appendingPathComponent("ContainerTemplate"),
+                                  containerURL.appendingPathComponent("libANGLE-shared.dylib")]
         for target in signTargets where fm.fileExists(atPath: target.path) {
-            try signFile(target, p12: p12, password: password)
+            try signFile(target, p12: p12, password: password,
+                         ident: credentials.ident)
         }
-        return aotCount
+        let signMs = Int(stats.sign_ms)
+            + Int(Date().timeIntervalSince(signStarted) * 1000)
+        pruneAOTCache()
+        return AOTOutcome(count: aotCount,
+                          cacheHit: Int(stats.cache_hit),
+                          cacheMiss: Int(stats.cache_miss),
+                          parallel: Int(stats.parallel),
+                          libs: Int(stats.tried),
+                          aotMs: aotMs,
+                          convertMs: Int(stats.convert_ms),
+                          signMs: signMs)
+    }
+
+    /// install: 耗时分布行，写进容器 aot-proof.txt（模板启动
+    /// 时回显进客日志）并 NSLog 一份。
+    static func appendInstallLine(containerURL: URL, pkg: String,
+                                  totalMs: Int, unpackMs: Int,
+                                  outcome: AOTOutcome,
+                                  registerMs: Int) {
+        let line = "install: pkg=\(pkg) totalMs=\(totalMs) "
+            + "unpackMs=\(unpackMs) aotMs=\(outcome.aotMs) "
+            + "convertMs=\(outcome.convertMs) "
+            + "signMs=\(outcome.signMs) "
+            + "registerMs=\(registerMs) "
+            + "cacheHit=\(outcome.cacheHit) "
+            + "cacheMiss=\(outcome.cacheMiss) "
+            + "parallel=\(outcome.parallel) "
+            + "libs=\(outcome.libs) progress=100 src=0a894934\n"
+        NSLog("apkcontainer %@", line)
+        let proofURL = containerURL
+            .appendingPathComponent("Frameworks/aot-proof.txt")
+        if let handle = try? FileHandle(forWritingTo: proofURL) {
+            try? handle.seekToEnd()
+            try? handle.write(contentsOf: Data(line.utf8))
+            try? handle.close()
+        }
     }
 
     /// 一键安装。progress 0…1。返回登记记录。
     /// 覆盖被锁应用默认拒绝（w71 B1 残留：商店/管理页旁路）：
     /// 调用方须先过 AppLockVerifyView 才传
     /// allowLockedOverwrite=true；新装/未锁不受影响。
-    static func install(apkURL: URL, splitURLs: [URL] = [], registry: AppRegistry, allowLockedOverwrite: Bool = false, progress: (Double, String) -> Void) async throws -> InstalledApp {
+    static func install(apkURL: URL, splitURLs: [URL] = [], registry: AppRegistry, allowLockedOverwrite: Bool = false, progress: @escaping (Double, String) -> Void) async throws -> InstalledApp {
+        let installStarted = Date()
+        func stage(_ value: Double, _ text: String) {
+            progress(value, "\(text) · \(Int(value * 100))%")
+        }
         let info = try ApkParser.apkInfo(apkURL: apkURL)
-        progress(0.1, T("已解析 ") + "\(info.label)")
+        stage(0.05, T("已解析 ") + "\(info.label)")
 
         // 证书：只读内存（共享加载路径，见 loadSigningCredentials）。
         let credentials = try loadSigningCredentials()
-        progress(0.2, T("证书就绪"))
+        stage(0.1, T("证书就绪"))
+        let unpackStarted = Date()
 
         let fm = FileManager.default
         let appsDir = AppRegistry.applicationsDirectory
@@ -241,7 +552,7 @@ enum ApkInstaller {
         // w71: 覆盖被锁应用须先验证（入口已设防，这里兜底，
         // 任一调用点漏设防都不能无验证替换被锁应用代码）。
         if oldRecord?.locked == true && !allowLockedOverwrite {
-            NSLog("apkcontainer install: locked overwrite blocked %@ src=0e04bc77",
+            NSLog("apkcontainer install: locked overwrite blocked %@ src=0a894934",
                   info.packageName)
             throw ApkInstallError.lockedNeedsVerify
         }
@@ -285,7 +596,7 @@ enum ApkInstaller {
                        == diskUUID.uppercased()
                }) {
                 adoptedUUID = diskUUID
-                NSLog("apkcontainer install: uuid-adopted %@ src=0e04bc77",
+                NSLog("apkcontainer install: uuid-adopted %@ src=0a894934",
                       info.packageName)
             }
         }
@@ -305,7 +616,7 @@ enum ApkInstaller {
         // 同样不能无验证覆盖（已验证的 allowLockedOverwrite 除外）。
         if registry.record(for: info.packageName)?.locked == true
             && !allowLockedOverwrite {
-            NSLog("apkcontainer install: locked overwrite blocked %@ src=0e04bc77",
+            NSLog("apkcontainer install: locked overwrite blocked %@ src=0a894934",
                   info.packageName)
             throw ApkInstallError.lockedNeedsVerify
         }
@@ -316,7 +627,7 @@ enum ApkInstaller {
             if let old = oldRecord,
                await MainActor.run(resultType: Bool.self, body: { MultitaskLauncher.isRunning(dataUUID: old.dataUUID) }) {
                 await MainActor.run { MultitaskLauncher.terminate(dataUUID: old.dataUUID) }
-                progress(0.32, T("已关闭旧会话"))
+                stage(0.12, T("已关闭旧会话"))
             }
             try fm.removeItem(at: dest)
         }
@@ -377,7 +688,7 @@ enum ApkInstaller {
                 ErrorZh.map(error,
                             fallback: T("写容器失败，请重试")))
         }
-        progress(0.35, T("模板已就绪"))
+        stage(0.15, T("解包"))
 
         // W2：把 APK 写进容器（app.apk），模板启动时从这里读 DEX。
         // APK 不是 Mach-O，签名只针对可执行文件与 dylib，不受影响。
@@ -401,11 +712,18 @@ enum ApkInstaller {
             throw ApkInstallError.writeFailed(ErrorZh.map(error, fallback: T("写容器失败，请重试")))
         }
 
+        let unpackMs = Int(Date().timeIntervalSince(unpackStarted) * 1000)
         // AOT + 校验 + 签名（与自动模板更新共用同一条路径）。
-        let aotCount = try prepareAOTAndSign(containerURL: dest, apkURL: apkURL,
-                                             info: info, credentials: credentials)
-        progress(0.6, T("转换完成"))
-        progress(0.8, T("签名完成"))
+        // 进度按库数走：AOT x/N 占 20%…80%。
+        let outcome = try prepareAOTAndSign(
+            containerURL: dest, apkURL: apkURL,
+            info: info, credentials: credentials) { done, total in
+            let frac = total > 0 ? Double(done) / Double(total) : 1
+            stage(0.2 + 0.6 * frac, "AOT \(done)/\(total) " + T("库"))
+        }
+        _ = outcome.count
+        stage(0.85, T("签名完成"))
+        let registerStarted = Date()
 
         // W18：宿主容器页图标。宿主 LCMachOHelper 六阶段提取里，
         // 阶段 1/2（LiveContainer 生成 / IconServices）只要返回
@@ -507,11 +825,12 @@ enum ApkInstaller {
         }
         // W21：GPU 开关交接文件（当前值；设置页改开关时同步全部已装）。
         GpuSettingsFile.write(to: appDataDir.appendingPathComponent("Documents", isDirectory: true))
-        progress(0.9, T("正在登记"))
+        stage(0.95, T("正在登记"))
 
         // 登记（含图标文件，不含证书）。
         var iconFile: String?
-        if let iconData = info.iconData {
+        if let iconData = info.iconData,
+           IconRepair.isValidIcon(iconData) {
             iconFile = "\(info.packageName).icon"
             try? iconData.write(to: registry.registryDirectory.appendingPathComponent(iconFile!))
         }
@@ -549,7 +868,23 @@ enum ApkInstaller {
             appCategory: info.appCategory ?? base?.appCategory,
             disabled: base?.disabled)
         registry.upsert(record)
-        progress(1.0, T("安装完成"))
+        appendInstallLine(
+            containerURL: dest, pkg: info.packageName,
+            totalMs: Int(Date().timeIntervalSince(installStarted) * 1000),
+            unpackMs: unpackMs, outcome: outcome,
+            registerMs: Int(Date().timeIntervalSince(registerStarted) * 1000))
+        stage(1.0, T("安装完成"))
+        // Fresh container folder: the host installed-apps
+        // list does not know it yet and a bridge launch
+        // would silently no-op. Mark it fresh (first
+        // launch re-triggers + verifies) and ask the
+        // host to rescan now, so tapping the icon right
+        // after install works without leaving the plugin.
+        await MainActor.run {
+            FreshInstallTracker.mark(record.packageName)
+            MultitaskLauncher.requestHostRescan(
+                reason: "install-complete")
+        }
         return record
     }
 
@@ -696,14 +1031,15 @@ enum ApkInstaller {
     }
 
     /// 用 Husk 上游签名器签一个 Mach-O（可执行文件或 dylib），p12/密码只在内存。
-    private static func signFile(_ url: URL, p12: Data, password: String) throws {
+    private static func signFile(_ url: URL, p12: Data, password: String,
+                                 ident: String) throws {
         try p12.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
             var errBuf = [CChar](repeating: 0, count: 512)
             let ok = password.withCString { cPass in
                 url.path.withCString { cPath in
                     husk_codesign_dylib(cPath,
                                         raw.baseAddress?.assumingMemoryBound(to: UInt8.self), p12.count,
-                                        cPass, hostBundleID, &errBuf, errBuf.count)
+                                        cPass, ident, &errBuf, errBuf.count)
                 }
             }
             guard ok else {

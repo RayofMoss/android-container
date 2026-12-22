@@ -12,7 +12,7 @@ import UniformTypeIdentifiers
 
 enum MagiskLog {
     static func note(_ body: String) {
-        let line = "magisk: \(body) src=0e04bc77"
+        let line = "magisk: \(body) src=0a894934"
         NSLog("apkcontainer %@", line)
         let url = PluginHome.logsDirectory
             .appendingPathComponent("magisk.log")

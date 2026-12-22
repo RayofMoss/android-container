@@ -114,7 +114,7 @@ enum AdbLog {
     private static var count = 0
     static func noteRaw(_ body: String) {
         count += 1
-        let line = "adb: \(body) total=\(count) src=0e04bc77"
+        let line = "adb: \(body) total=\(count) src=0a894934"
         NSLog("apkcontainer %@", line)
         let url = PluginHome.logsDirectory
             .appendingPathComponent("adb.log")
@@ -135,7 +135,7 @@ enum AdbLog {
         count += 1
         let line = "adb: cmd=\(cmd) target=\(target)"
             + " result=\(ok ? "ok" : "fail")"
-            + " total=\(count) src=0e04bc77"
+            + " total=\(count) src=0a894934"
         NSLog("apkcontainer %@", line)
         let url = PluginHome.logsDirectory
             .appendingPathComponent("adb.log")
@@ -153,8 +153,15 @@ enum AdbLog {
 
 struct AdbView: View {
     @ObservedObject var registry: AppRegistry
+    var initialTab: Int = 0
     @ObservedObject private var language = LanguageStore.shared
-    @State private var tab = 0
+    @State private var tab: Int
+
+    init(registry: AppRegistry, initialTab: Int = 0) {
+        _registry = ObservedObject(wrappedValue: registry)
+        self.initialTab = initialTab
+        _tab = State(initialValue: initialTab)
+    }
     @State private var pendingVerify: (() -> Void)?
     @State private var showVerify = false
     @ObservedObject private var remote = AdbRemoteStore.shared
@@ -496,7 +503,7 @@ enum AdbEngine {
             """)
             done(true)
         case "version":
-            print("Android Debug Bridge (container) 1.0.0")
+            print("Android Debug Bridge (container) 1.0.1")
             done(true)
         case "devices":
             print("List of devices attached")
@@ -583,9 +590,9 @@ enum AdbEngine {
             "ro.product.brand": "Apple",
             "ro.product.device": UIDevice.current.model,
             "ro.hardware": "arm64",
-            "ro.build.id": "androidcontainer-1.0.0",
+            "ro.build.id": "androidcontainer-1.0.1",
             "ro.build.fingerprint":
-                "androidcontainer/1.0.0/arm64:user/release-keys",
+                "androidcontainer/1.0.1/arm64:user/release-keys",
             "ro.sf.lcd_density":
                 "\(AdbLocalState.densityDpi)",
             "persist.sys.timezone":

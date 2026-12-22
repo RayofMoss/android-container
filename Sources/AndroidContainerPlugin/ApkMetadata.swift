@@ -23,6 +23,10 @@ enum ApkMetadata {
         var label: String?
         /// Path inside the APK of the best bitmap for the icon.
         var iconEntry: String?
+        /// Round icon first, then the plain icon: either may
+        /// resolve to an adaptive/vector XML the other does
+        /// not, so callers try each in order.
+        var iconEntries: [String] = []
     }
 
     /// Attribute ids from `android.R.attr`. These are fixed for all time —
@@ -48,9 +52,12 @@ enum ApkMetadata {
         // round icons it is the artwork the app actually wants shown, and when
         // there is none this falls straight through.
         for attr in [attrRoundIcon, attrIcon] {
-            guard info.iconEntry == nil, case .reference(let id)? = refs[attr] else { continue }
-            info.iconEntry = table.bitmap(for: id)
+            guard case .reference(let id)? = refs[attr],
+                  let entry = table.bitmap(for: id),
+                  !info.iconEntries.contains(entry) else { continue }
+            info.iconEntries.append(entry)
         }
+        info.iconEntry = info.iconEntries.first
         return info
     }
 
@@ -168,22 +175,227 @@ enum ApkMetadata {
         var foreground: UInt32?
         var background: UInt32?
         var backgroundColor: UInt32?
+        var monochrome: UInt32?
+        var isAdaptive = false
     }
 
     static func adaptiveLayers(_ xml: Data) -> AdaptiveLayers {
         var layers = AdaptiveLayers()
         for element in elements(xml) {
-            guard element.name == "foreground" || element.name == "background" else { continue }
+            if element.name == "adaptive-icon" {
+                layers.isAdaptive = true
+                continue
+            }
+            guard element.name == "foreground" || element.name == "background"
+                    || element.name == "monochrome" else { continue }
+            layers.isAdaptive = true
             for attr in element.attributes where attr.name == "drawable" {
                 let fore = element.name == "foreground"
                 if attr.dataType == 0x01 {                                   // TYPE_REFERENCE
-                    if fore { layers.foreground = layers.foreground ?? attr.data } else { layers.background = layers.background ?? attr.data }
+                    if element.name == "monochrome" {
+                        layers.monochrome = layers.monochrome ?? attr.data
+                    } else if fore { layers.foreground = layers.foreground ?? attr.data } else { layers.background = layers.background ?? attr.data }
                 } else if !fore, (0x1c...0x1f).contains(attr.dataType) {     // TYPE_INT_COLOR_*
                     layers.backgroundColor = colorARGB(attr.dataType, attr.data)
                 }
             }
         }
         return layers
+    }
+
+
+    /// One path of a vector drawable, colours as 0xAARRGGBB.
+    struct VectorPath {
+        var pathData: String
+        var fillColor: UInt32?
+        var strokeColor: UInt32?
+        var strokeWidth: Float = 0
+        var fillAlpha: Float = 1
+        var strokeAlpha: Float = 1
+        var fillType: Int = 0          // 0 nonZero, 1 evenOdd
+        var strokeLineCap: Int = 0
+        var strokeLineJoin: Int = 0
+        var trimPathStart: Float = 0
+        var trimPathEnd: Float = 1
+        /// Group transform (scale/rotation/pivot/translate),
+        /// applied by the renderer in viewport space.
+        var groupScaleX: Float = 1
+        var groupScaleY: Float = 1
+        var groupRotation: Float = 0
+        var groupPivotX: Float = 0
+        var groupPivotY: Float = 0
+        var groupTranslateX: Float = 0
+        var groupTranslateY: Float = 0
+    }
+
+    struct VectorDrawable {
+        var viewportWidth: Float
+        var viewportHeight: Float
+        var alpha: Float = 1
+        var paths: [VectorPath] = []
+    }
+
+    private static func floatAttr(_ attr: Attr) -> Float? {
+        // TYPE_FLOAT carries IEEE bits; TYPE_DIMENSION packs
+        // a fixed-point mantissa in the top 24 bits.
+        if attr.dataType == 0x04 {
+            return Float(bitPattern: attr.data)
+        }
+        if attr.dataType == 0x05 {
+            let mantissa = Int32(bitPattern: attr.data) >> 8
+            let radix = Int(attr.data >> 4) & 0x3
+            let scale: Float = [1.0 / 256, 1.0 / 32768,
+                                1.0 / 8388608, 1.0 / 2147483648][radix]
+            return Float(mantissa) * scale * 256
+        }
+        if attr.dataType == 0x10 || attr.dataType == 0x11 {
+            return Float(Int32(bitPattern: attr.data))
+        }
+        return attr.value.flatMap { Float($0) }
+    }
+
+    private static func colorAttr(_ attr: Attr,
+                                  resources: Data) -> UInt32? {
+        if (0x1c...0x1f).contains(attr.dataType) {
+            return colorARGB(attr.dataType, attr.data)
+        }
+        if attr.dataType == 0x01 {
+            return color(for: attr.data, resources: resources)
+        }
+        return nil
+    }
+
+    /// A vector drawable (`<vector><group><path/></group>`),
+    /// the usual adaptive-icon foreground since Android 8.
+    /// Binary XML has no end-element records in our walk, so
+    /// a group transform applies to the paths that follow it
+    /// (icon vectors use one group, or none, in practice).
+    static func vectorDrawable(_ xml: Data,
+                               resources: Data) -> VectorDrawable? {
+        var out: VectorDrawable?
+        var group = VectorPath(pathData: "")
+        for element in elements(xml) {
+            switch element.name {
+            case "vector":
+                var vw: Float = 108, vh: Float = 108
+                var alpha: Float = 1
+                for attr in element.attributes {
+                    switch attr.name {
+                    case "viewportWidth":
+                        vw = floatAttr(attr) ?? vw
+                    case "viewportHeight":
+                        vh = floatAttr(attr) ?? vh
+                    case "alpha":
+                        alpha = floatAttr(attr) ?? alpha
+                    default: break
+                    }
+                }
+                guard vw > 0, vh > 0, vw < 10000, vh < 10000
+                else { return nil }
+                out = VectorDrawable(viewportWidth: vw,
+                                     viewportHeight: vh,
+                                     alpha: alpha)
+            case "group":
+                group = VectorPath(pathData: "")
+                for attr in element.attributes {
+                    switch attr.name {
+                    case "scaleX":
+                        group.groupScaleX = floatAttr(attr) ?? 1
+                    case "scaleY":
+                        group.groupScaleY = floatAttr(attr) ?? 1
+                    case "rotation":
+                        group.groupRotation = floatAttr(attr) ?? 0
+                    case "pivotX":
+                        group.groupPivotX = floatAttr(attr) ?? 0
+                    case "pivotY":
+                        group.groupPivotY = floatAttr(attr) ?? 0
+                    case "translateX":
+                        group.groupTranslateX = floatAttr(attr) ?? 0
+                    case "translateY":
+                        group.groupTranslateY = floatAttr(attr) ?? 0
+                    default: break
+                    }
+                }
+            case "path":
+                guard out != nil else { continue }
+                var path = group
+                for attr in element.attributes {
+                    switch attr.name {
+                    case "pathData":
+                        path.pathData = attr.value ?? ""
+                    case "fillColor":
+                        path.fillColor = colorAttr(
+                            attr, resources: resources)
+                    case "strokeColor":
+                        path.strokeColor = colorAttr(
+                            attr, resources: resources)
+                    case "strokeWidth":
+                        path.strokeWidth = floatAttr(attr) ?? 0
+                    case "fillAlpha":
+                        path.fillAlpha = floatAttr(attr) ?? 1
+                    case "strokeAlpha":
+                        path.strokeAlpha = floatAttr(attr) ?? 1
+                    case "fillType":
+                        path.fillType = Int(attr.data)
+                    case "strokeLineCap":
+                        path.strokeLineCap = Int(attr.data)
+                    case "strokeLineJoin":
+                        path.strokeLineJoin = Int(attr.data)
+                    case "trimPathStart":
+                        path.trimPathStart = floatAttr(attr) ?? 0
+                    case "trimPathEnd":
+                        path.trimPathEnd = floatAttr(attr) ?? 1
+                    default: break
+                    }
+                }
+                if !path.pathData.isEmpty {
+                    out?.paths.append(path)
+                }
+            default:
+                break
+            }
+        }
+        guard let out, !out.paths.isEmpty else { return nil }
+        return out
+    }
+
+    /// Drawable references inside a layer-list / inset /
+    /// bitmap / selector XML, in document order. The caller
+    /// composites them back to front.
+    static func drawableRefs(_ xml: Data) -> [UInt32] {
+        var refs: [UInt32] = []
+        for element in elements(xml)
+        where ["item", "inset", "bitmap", "layer-list",
+               "selector", "ripple", "scale", "clip"]
+            .contains(element.name) {
+            for attr in element.attributes
+            where (attr.name == "drawable" || attr.name == "src")
+                    && attr.dataType == 0x01 {
+                if !refs.contains(attr.data) {
+                    refs.append(attr.data)
+                }
+            }
+        }
+        return refs
+    }
+
+    /// A shape drawable's solid colour, when that is all it
+    /// is (a common adaptive background).
+    static func shapeColor(_ xml: Data,
+                           resources: Data) -> UInt32? {
+        var isShape = false
+        var solid: UInt32?
+        for element in elements(xml) {
+            if element.name == "shape" { isShape = true }
+            if element.name == "solid" {
+                for attr in element.attributes
+                where attr.name == "color" {
+                    solid = colorAttr(attr,
+                                      resources: resources)
+                }
+            }
+        }
+        return isShape ? solid : nil
     }
 
     /// A colour resource's value as 0xAARRGGBB, preferring the default configuration.

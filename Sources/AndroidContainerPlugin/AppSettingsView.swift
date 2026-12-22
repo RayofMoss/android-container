@@ -1167,7 +1167,7 @@ struct AppSettingsView: View {
                 }
                 await MainActor.run {
                     isWorking = false
-                    doneText = T("已重装《") + "\(record.label)" + T("》。重启 Gnoix 后再点图标启动。")
+                    doneText = T("已重装《") + "\(record.label)" + T("》，点图标启动。")
                     // W19：容器已重建，大小重算（旧结果随代次作废）。
                     sizeRefreshNonce += 1
                     try? FileManager.default.removeItem(at: tmp)

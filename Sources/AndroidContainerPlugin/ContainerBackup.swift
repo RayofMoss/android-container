@@ -258,7 +258,7 @@ enum ContainerBackup {
         try handle.write(contentsOf: central)
         try handle.write(contentsOf: end)
         try? fm.removeItem(at: registryTmp)
-        NSLog("apkcontainer backup: export apps=%d files=%d selected=%d src=0e04bc77",
+        NSLog("apkcontainer backup: export apps=%d files=%d selected=%d src=0a894934",
               manifest.apps.count, count,
               selectedIDs != nil ? 1 : 0)
         return out
@@ -364,7 +364,7 @@ enum ContainerBackup {
                     throw BackupError.bad(app.packageName)
                 }
             }
-            NSLog("apkcontainer backup: staged apps=%d files=%d src=0e04bc77",
+            NSLog("apkcontainer backup: staged apps=%d files=%d src=0a894934",
                   manifest.apps.count, count)
             return Staged(dir: staging, manifest: manifest,
                           records: records)
@@ -527,7 +527,7 @@ enum ContainerBackup {
             merged.disabled = record.disabled
             registry.upsert(merged)
         }
-        NSLog("apkcontainer backup: import ok apps=%d src=0e04bc77",
+        NSLog("apkcontainer backup: import ok apps=%d src=0a894934",
               staged.manifest.apps.count)
     }
 

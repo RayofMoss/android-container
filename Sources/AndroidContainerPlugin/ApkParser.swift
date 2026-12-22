@@ -73,8 +73,8 @@ struct ApkInfo {
         }
         if hasGms { out.append(T("含谷歌服务，相关功能可能用不了")) }
         if let minSdk, minSdk > 34 { out.append(T("需要安卓 ") + "\(minSdk)" + T("，这里是 34")) }
-        if let targetSdk, targetSdk > 34 {
-            out.append(T("面向安卓 ") + "\(targetSdk)" + T("，这里是 34，新功能可能用不了"))
+        if let targetSdk, targetSdk > 37 {
+            out.append(T("面向安卓 ") + "\(targetSdk)" + T("，这里是 37，新功能可能用不了"))
         }
         if let targetSdk, targetSdk < 23 {
             out.append(T("很旧的应用，可能打不开"))
@@ -152,20 +152,40 @@ enum ApkParser {
         }
         let meta = ApkMetadata.read(manifest: manifest, resources: resources)
         let label = meta.label ?? package
+        // 图标：round 与普通两个候选依次试，adaptive XML
+        // 合成前/背景、vector 渲染、webp/png 位图都走
+        // IconExtract，产出可解码图片；清单路径全失败时
+        // 再扫 zip 里的 launcher 图标兜底。绝不把 XML
+        // 字节当图标（Mihon 前景 vector 时旧路径正是如此，
+        // 主页只剩机器人占位）。
         var iconData: Data?
-        var iconEntry = meta.iconEntry
-        if let entry = iconEntry {
-            if entry.hasSuffix(".xml") {
-                // 自适应图标：取前景层对应的位图。
-                if let xml = readEntry(apkURL: apkURL, name: entry, limit: 1 << 20),
-                   let layer = ApkMetadata.adaptiveLayer(xml),
-                   let bitmap = ApkMetadata.bitmap(for: layer, resources: resources) {
-                    iconEntry = bitmap
-                    iconData = readEntry(apkURL: apkURL, name: bitmap, limit: 8 << 20)
-                }
-            } else {
-                iconData = readEntry(apkURL: apkURL, name: entry, limit: 8 << 20)
+        var iconEntry: String?
+        let readIcon: (String) -> Data? = { name in
+            readEntry(apkURL: apkURL, name: name,
+                      limit: 8 << 20)
+        }
+        for entry in meta.iconEntries where iconData == nil {
+            iconData = IconExtract.resolve(
+                entry: entry, apkURL: apkURL,
+                resources: resources, read: readIcon)
+            if iconData != nil { iconEntry = entry }
+        }
+        if iconData == nil {
+            for entry in zipIconCandidates(apkURL: apkURL)
+            where iconData == nil {
+                iconData = IconExtract.resolve(
+                    entry: entry, apkURL: apkURL,
+                    resources: resources, read: readIcon)
+                if iconData != nil { iconEntry = entry }
             }
+        }
+        if iconData != nil {
+            NSLog("apkcontainer icon: entry=%@ bytes=%d "
+                  + "src=0a894934",
+                  iconEntry ?? "none", iconData!.count)
+        } else {
+            NSLog("apkcontainer icon: entry=none bytes=0 "
+                  + "src=0a894934")
         }
 
         let scan = scanJson(apkURL: apkURL)
@@ -223,6 +243,45 @@ enum ApkParser {
             names.append(String(parts[2]))
         }
         return Array(Set(names)).sorted()
+    }
+
+    /// 清单图标全失败时的兜底：zip 里 launcher 命名
+    /// 的图标文件，高密度优先，adaptive XML 次之。
+    static func zipIconCandidates(apkURL: URL) -> [String] {
+        var z = tl_zip()
+        var errBuf = [CChar](repeating: 0, count: 256)
+        let ok = apkURL.path.withCString { cPath in
+            tl_zip_open(&z, cPath, &errBuf, errBuf.count)
+        }
+        guard ok, let entries = z.entries else { return [] }
+        defer { tl_zip_close(&z) }
+        var scored: [(Int, String)] = []
+        for i in 0..<Int(z.count) {
+            guard let cName = entries.advanced(by: i)
+                .pointee.name else { continue }
+            let name = String(cString: cName)
+            let lower = name.lowercased()
+            guard lower.hasPrefix("res/") else { continue }
+            let file = (lower as NSString).lastPathComponent
+            let isLauncher = file.hasPrefix("ic_launcher")
+                || file.hasPrefix("ic_app_icon")
+                || file == "icon.png" || file == "icon.webp"
+            guard isLauncher else { continue }
+            var score = 0
+            if lower.contains("xxxhdpi") { score += 50 }
+            else if lower.contains("xxhdpi") { score += 40 }
+            else if lower.contains("xhdpi") { score += 30 }
+            else if lower.contains("hdpi") { score += 20 }
+            else if lower.contains("anydpi") { score += 10 }
+            if file.hasSuffix(".webp")
+                || file.hasSuffix(".png") { score += 5 }
+            if file.contains("foreground") { score -= 3 }
+            if file.contains("background") { score -= 6 }
+            if file.contains("monochrome") { score -= 9 }
+            scored.append((score, name))
+        }
+        return scored.sorted { $0.0 > $1.0 }
+            .prefix(12).map { $0.1 }
     }
 
     /// apk_version：版本（code 与显示名）。

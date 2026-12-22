@@ -52,7 +52,7 @@ struct GeekMapPickerView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(T("确认")) {
-                        NSLog("apkcontainer loc: pick lat=%.6f lng=%.6f src=0e04bc77",
+                        NSLog("apkcontainer loc: pick lat=%.6f lng=%.6f src=0a894934",
                               center.latitude,
                               center.longitude)
                         onConfirm(center.latitude,

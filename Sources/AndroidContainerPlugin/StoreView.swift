@@ -13,7 +13,7 @@ struct StoreView: View {
 
     // 两级分类：先分商店（komi/custom:…），
     // 再在商店内细分（Komi sections）。
-    @State private var store = "komi"
+    @State private var store = StoreService.selectedSource
     @State private var section = "all"
     @State private var apps: [StoreApp] = []
     @State private var query = ""
@@ -93,17 +93,18 @@ struct StoreView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         chip("Komi", selected: store == "komi") {
-                            store = "komi"
-                            query = ""
-                            Task { await load() }
+                            selectSource("komi")
+                        }
+                        chip("HiWiki",
+                             selected: store == "hiwiki") {
+                            selectSource("hiwiki")
                         }
                         ForEach(customSources) { source in
                             chip(ZhText.sourceName(source.name),
                                  selected: store
                                     == "custom:\(source.url)") {
-                                store = "custom:\(source.url)"
-                                query = ""
-                                Task { await load() }
+                                selectSource(
+                                    "custom:\(source.url)")
                             }
                         }
                     }
@@ -240,6 +241,11 @@ struct StoreView: View {
                    onDismiss: { detailVerifiedPackage = nil }) { app in
                 StoreDetailView(app: app,
                                 registry: registry,
+                                source: store,
+                                onSwitchKomi: {
+                                    detail = nil
+                                    selectSource("komi")
+                                },
                                 verifiedPackage:
                                     detailVerifiedPackage,
                                 installed: installedRecord(app),
@@ -256,7 +262,8 @@ struct StoreView: View {
             }
             .sheet(isPresented: $showSources) {
                 SourcesView(registry: registry,
-                            customSources: $customSources) {
+                            customSources: $customSources,
+                            selected: $store) {
                     Task { await load(force: true) }
                 }
             }
@@ -295,7 +302,14 @@ struct StoreView: View {
                 downloads.registry = registry
                 downloads.onWarnings = { notice = $0 }
                 customSources = StoreService.shared.customSources()
-                if let cached = StoreService.shared.cached(section + "-v2") {
+                if store.hasPrefix("custom:"),
+                   !customSources.contains(where: {
+                       "custom:\($0.url)" == store }) {
+                    store = "komi"
+                    StoreService.selectedSource = "komi"
+                }
+                if store == "komi",
+                   let cached = StoreService.shared.cached(section + "-v2") {
                     apps = cached
                 }
                 await load()
@@ -317,10 +331,26 @@ struct StoreView: View {
         .buttonStyle(.plain)
     }
 
+    private func selectSource(_ next: String) {
+        store = next
+        StoreService.selectedSource = next
+        query = ""
+        apps = []
+        Task { await load() }
+    }
+
     private func load(force: Bool = false) async {
         loading = true
         loadError = nil
-        if store.hasPrefix("custom:") {
+        if store == "hiwiki" {
+            if let list = await StoreService.shared
+                .loadHiWiki(force: force), !list.isEmpty {
+                apps = list
+            } else {
+                apps = []
+                loadError = T("HiWiki 加载失败")
+            }
+        } else if store.hasPrefix("custom:") {
             let url = String(store.dropFirst("custom:".count))
             if let source = customSources.first(where: { $0.url == url }) {
                 if let list = await StoreService.shared.loadCustom(
@@ -342,7 +372,9 @@ struct StoreView: View {
     private func runSearch() async {
         guard !query.isEmpty else { return }
         loading = true
-        apps = await StoreService.shared.search(query)
+        apps = store == "hiwiki"
+            ? await StoreService.shared.searchHiWiki(query)
+            : await StoreService.shared.search(query)
         if apps.isEmpty { loadError = T("没找到") }
         loading = false
     }
@@ -493,6 +525,8 @@ private struct StoreDetailView: View {
     @ObservedObject private var language = LanguageStore.shared
     let app: StoreApp
     let registry: AppRegistry
+    var source: String = "komi"
+    var onSwitchKomi: (() -> Void)? = nil
     var verifiedPackage: String? = nil
     let installed: InstalledApp?
     let update: Bool
@@ -518,6 +552,38 @@ private struct StoreDetailView: View {
         } else {
             action(verifiedPackage)
         }
+    }
+
+    private func loadAssets(force: Bool) async {
+        guard app.downloadURL == nil else { return }
+        if let host = app.sourceHost, !host.isEmpty,
+           host.lowercased() != "github" {
+            assetError = T("非 GitHub 来源，暂不支持")
+            return
+        }
+        loadingAssets = true
+        assetError = nil
+        switch await StoreService.shared.latestAssetsResult(
+            repo: app.fullName, force: force,
+            source: source) {
+        case .ok(let list, _):
+            assets = list
+        case .failed(let reason):
+            assets = []
+            switch reason {
+            case "rate-limited":
+                assetError = T("GitHub 限流，稍后再试")
+            case "network":
+                assetError = T("网络不通，检查连接后重试")
+            case "no-apk":
+                assetError = T("没有可下载的 APK")
+            case "hiwiki-missing":
+                assetError = T("HiWiki 未收录")
+            default:
+                assetError = T("加载失败") + "（" + reason + "）"
+            }
+        }
+        loadingAssets = false
     }
 
     var body: some View {
@@ -593,6 +659,14 @@ private struct StoreDetailView: View {
                         HStack { ProgressView(); Text(T("加载中…")) }
                     } else if let assetError {
                         Text(assetError).foregroundStyle(.secondary)
+                        Button(T("重试")) {
+                            Task { await loadAssets(force: true) }
+                        }
+                        if source == "hiwiki" {
+                            Button(T("切回 Komi")) {
+                                onSwitchKomi?()
+                            }
+                        }
                     } else if assets.isEmpty
                         && app.downloadURL == nil {
                         Text(T("没有可下载的 APK")).foregroundStyle(.secondary)
@@ -618,8 +692,10 @@ private struct StoreDetailView: View {
                                     }
                                 }
                                 Spacer()
-                                Text(ZhText.byteCount(asset.size))
-                                    .foregroundStyle(.secondary)
+                                if asset.size > 0 {
+                                    Text(ZhText.byteCount(asset.size))
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }
@@ -664,22 +740,7 @@ private struct StoreDetailView: View {
                     action?(installed?.packageName)
                 }
             }
-            .task {
-                guard app.downloadURL == nil else { return }
-                if let host = app.sourceHost, !host.isEmpty,
-                   host.lowercased() != "github" {
-                    assetError = T("非 GitHub 来源，暂不支持")
-                    return
-                }
-                loadingAssets = true
-                if let list = await StoreService.shared.latestAssets(
-                    repo: app.fullName) {
-                    assets = list
-                } else {
-                    assetError = T("加载失败，稍后再试")
-                }
-                loadingAssets = false
-            }
+            .task { await loadAssets(force: false) }
         }
     }
 }
@@ -760,7 +821,7 @@ private struct DownloadsView: View {
         switch item.state {
         case .downloading: return "\(Int(item.progress * 100))%"
         case .paused: return T("已暂停")
-        case .installing: return T("安装中")
+        case .installing: return item.stage ?? T("安装中")
         case .awaitingVerify: return T("待验证")
         case .done: return T("已安装")
         case .failed: return T("失败")
@@ -772,27 +833,66 @@ private struct SourcesView: View {
     @ObservedObject private var language = LanguageStore.shared
     let registry: AppRegistry
     @Binding var customSources: [CustomSource]
+    @Binding var selected: String
     var onRefresh: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var showAddLink = false
     @State private var notice: String?
 
+    private func pick(_ id: String) {
+        selected = id
+        StoreService.selectedSource = id
+        onRefresh()
+    }
+
+    private func sourceRow(name: String, tag: String,
+                           id: String) -> some View {
+        Button { pick(id) } label: {
+            HStack {
+                Text(name).foregroundStyle(.primary)
+                Spacer()
+                Text(tag).foregroundStyle(.secondary)
+                if selected == id {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(ACTheme.accent)
+                }
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    HStack {
-                        Text("Komi")
-                        Spacer()
-                        Text(T("内置")).foregroundStyle(.secondary)
-                    }
+                    sourceRow(name: "Komi", tag: T("内置"),
+                              id: "komi")
+                    sourceRow(name: "HiWiki",
+                              tag: T("内置备用"), id: "hiwiki")
                     ForEach(customSources) { source in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(ZhText.sourceName(source.name))
-                            Text(source.url)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                        Button {
+                            pick("custom:\(source.url)")
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading,
+                                       spacing: 2) {
+                                    Text(ZhText.sourceName(
+                                        source.name))
+                                        .foregroundStyle(.primary)
+                                    Text(source.url)
+                                        .font(.caption)
+                                        .foregroundStyle(
+                                            .secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                if selected
+                                    == "custom:\(source.url)" {
+                                    Image(systemName:
+                                            "checkmark")
+                                        .foregroundStyle(
+                                            ACTheme.accent)
+                                }
+                            }
                         }
                     }
                     .onDelete { offsets in
