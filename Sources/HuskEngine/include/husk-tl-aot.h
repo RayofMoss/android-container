@@ -49,7 +49,25 @@ bool tl_aot_make_dylib(const char *name, const uint8_t *file, size_t flen, const
  * An entry of apks ending in .so is a library file itself (the Java runtime's own natives).
  * Returns how many libraries are ready, or -1 with a reason in err.
  */
-typedef void (*tl_aot_progress_fn)(void *user, int index, int total, const char *library);
+/* progress is called with (done, total, library) as each library finishes, from a worker thread. */
+typedef void (*tl_aot_progress_fn)(void *user, int done, int total, const char *library);
+
+/* Install timing/cache accounting for one prepare run. */
+typedef struct {
+    int tried, ready, skipped, oversize;
+    int cache_hit, cache_miss, parallel;
+    long long convert_ms, sign_ms, wall_ms;
+} tl_aot_stats;
+
+/* As husk_aot_prepare, plus a shared cross-app cache: a signed dylib in shared_cache_dir whose manifest
+ * (magic/version/so hash+size), signer tag and stored sha256 all verify is reused as-is (no reconvert,
+ * no resign) across apps, reinstalls and template updates; a corrupt entry is reconverted. Libraries
+ * convert/sign on a small worker pool, largest first; one library failing degrades alone. */
+int husk_aot_prepare2(const char *const *apks, int napks, const char *cache_dir, const char *shared_cache_dir,
+                      const uint8_t *p12, size_t p12_len,
+                      const char *password, const char *cert_tag, const char *sign_ident,
+                      tl_aot_progress_fn progress, void *user, tl_aot_stats *stats,
+                      char *err, size_t errlen);
 int husk_aot_prepare(const char *const *apks, int napks, const char *cache_dir, const uint8_t *p12, size_t p12_len,
                      const char *password, const char *cert_tag, const char *sign_ident, tl_aot_progress_fn progress, void *user,
                      char *err, size_t errlen);

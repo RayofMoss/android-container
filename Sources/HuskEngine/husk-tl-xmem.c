@@ -294,7 +294,7 @@ static void near_alias(void)
     if (!tb.denom) mach_timebase_info(&tb);
     uint64_t ms = (mach_absolute_time() - t0)
         * tb.numer / tb.denom / 1000000;
-    tl_log_line("boot: stage=xmem-alias ms=%llu gaps=%d tries=%d deltaMiB=%td result=%s src=0e04bc77",
+    tl_log_line("boot: stage=xmem-alias ms=%llu gaps=%d tries=%d deltaMiB=%td result=%s src=0a894934",
                 (unsigned long long)ms, gaps, tries,
                 (g_x.rw - g_x.rx) >> 20,
                 done ? "ok" : "far-alias-kept");
@@ -393,7 +393,7 @@ bool tl_xmem_open(size_t host_bytes, char *err, size_t errlen)
         ok = open_platform(host_bytes, local, sizeof(local));
         static mach_timebase_info_data_t boot_tb;
         if (!boot_tb.denom) mach_timebase_info(&boot_tb);
-        tl_log_line("boot: stage=xmem-open ms=%llu result=%s src=0e04bc77",
+        tl_log_line("boot: stage=xmem-open ms=%llu result=%s src=0a894934",
                     (unsigned long long)
                         ((mach_absolute_time() - boot_t0)
                          * boot_tb.numer / boot_tb.denom

@@ -122,6 +122,18 @@ bool tl_ld_probe(tl_lib *lib, uint64_t vaddr, void (*cb)(uint64_t *regs));
 uint64_t tl_vx18_get(void);
 void tl_vx18_set(uint64_t v);
 
+/* Boot-stage tracking + crash guard (Kazumi media-kit crash,
+ * 2026-12-22): the last stage reached is named in the crash
+ * line, a fault inside a guest library parks that thread
+ * (degraded, logged) instead of killing the whole guest
+ * process, and JNI_OnLoad runs under the load/init signal
+ * guard so a fault there is a reported failure. */
+void tl_boot_stage_set(const char *stage);
+const char *tl_boot_stage(void);
+void tl_crash_guard_install(void);
+bool tl_ld_jni_onload_guarded(const char *name, void *fn,
+                              void *vm, int32_t *out_ver);
+
 /* Imports that nothing provided, bound to a stub that logs on call. */
 size_t tl_ld_unresolved_count(void);
 

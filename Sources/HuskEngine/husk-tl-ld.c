@@ -29,6 +29,8 @@
 
 /* The project's log sink, and the bionic shim's surface. */
 void  tl_log_line(const char *fmt, ...);
+extern int tl_log_sink_fd;   /* husk-tl-load.c: container_boot.log */
+void tl_thread_altstack(void);   /* husk-tl-bionic-pthread.c */
 void *tl_bionic_find(const char *name);
 bool  tl_bionic_is_system_lib(const char *soname);
 
@@ -560,6 +562,68 @@ static bool is_cxx_runtime_symbol(const char *name)
     return false;
 }
 
+/* ICU version-suffix alias: Android's libicuuc/libicui18n export every
+ * symbol with a version suffix (u_isalpha_76 for icudt76), while guests
+ * built against desktop ICU (.NET's System.Globalization.Native, VirtGo)
+ * import or dlsym the unversioned name (u_isalpha) and got an unresolved
+ * stub that returns 0. On an exact miss for an ICU-shaped name, retry
+ * with the suffix of the ICU actually loaded (and strip a foreign
+ * suffix the guest was built against, e.g. u_isalpha_72). */
+static bool icu_shaped(const char *name, char *base, size_t cap)
+{
+    static const char *const pre[] = {
+        "u_", "ubidi_", "ubrk_", "ucal_", "ucasemap_", "ucat_", "ucnv_",
+        "ucol_", "ucsdet_", "udat_", "udata_", "uenum_", "uidna_",
+        "uiter_", "ulist_", "uloc_", "umsg_", "unorm2_", "unorm_",
+        "unum_", "upluralrules_", "uregex_", "uregion_", "ures_",
+        "uscript_", "uset_", "uspoof_", "ustring_", "utext_",
+        "utmscale_", "utrans_", "ucurr_", "uchar_", NULL };
+    bool shaped = false;
+    for (int i = 0; pre[i] && !shaped; i++)
+        shaped = strncmp(name, pre[i], strlen(pre[i])) == 0;
+    if (!shaped) return false;
+    snprintf(base, cap, "%s", name);
+    size_t n = strlen(base);
+    if (n > 3 && base[n - 3] == '_' && base[n - 2] >= '0' && base[n - 2] <= '9'
+        && base[n - 1] >= '0' && base[n - 1] <= '9')
+        base[n - 3] = 0;   /* foreign version suffix: retry with ours */
+    return true;
+}
+static void icu_alias_log(const char *name, const char *found)
+{
+    static char said[16][64];
+    static int nsaid;
+    for (int i = 0; i < nsaid; i++) if (!strcmp(said[i], name)) return;
+    if (nsaid < 16) snprintf(said[nsaid++], 64, "%s", name);
+    tl_log_line("icu: alias %s -> %s src=0a894934", name, found);
+}
+/* The suffixed symbol in one library, or NULL. */
+static void *icu_sym_in(tl_lib *lib, const char *name)
+{
+    char base[128], cand[160];
+    if (!lib || lib->arm32 || !icu_shaped(name, base, sizeof(base))) return NULL;
+    for (int v = 78; v >= 60; v--) {
+        snprintf(cand, sizeof(cand), "%s_%d", base, v);
+        if (!strcmp(cand, name)) continue;
+        const elf_sym *s = lib_find(lib, cand);
+        if (s && (s->st_info & 0xf) != STT_GNU_IFUNC_) {
+            icu_alias_log(name, cand);
+            return sym_value(lib, s);
+        }
+    }
+    return NULL;
+}
+static void *icu_sym_any(const char *name)
+{
+    char base[128];
+    if (!icu_shaped(name, base, sizeof(base))) return NULL;
+    for (int i = 0; i < nlibs_acq(); i++) {
+        void *r = icu_sym_in(G.libs[i], name);
+        if (r) return r;
+    }
+    return NULL;
+}
+
 static void *lookup_for(tl_lib *L, const char *name, bool *weak_hit)
 {
     (void)weak_hit;
@@ -578,6 +642,14 @@ static void *lookup_for(tl_lib *L, const char *name, bool *weak_hit)
         s = lib_find(L->deps[i], name);
         if (s && (s->st_info & 0xf) != STT_GNU_IFUNC_) return sym_value(L->deps[i], s);
     }
+    for (int i = 0; i < L->ndeps; i++) {
+        void *r = icu_sym_in(L->deps[i], name);
+        if (r) return r;
+    }
+    {
+        void *r = icu_sym_any(name);
+        if (r) return r;
+    }
     return tl_bionic_find(name);
 }
 
@@ -586,7 +658,8 @@ void *tl_ld_sym(tl_lib *lib, const char *name)
     if (lib) {
         if (lib->arm32) return tl_a32_sym(lib, name);
         const elf_sym *s = lib_find(lib, name);
-        return s ? sym_value(lib, s) : NULL;
+        if (s) return sym_value(lib, s);
+        return icu_sym_in(lib, name);
     }
     for (int i = 0; i < nlibs_acq(); i++) {
         if (G.libs[i]->arm32) {
@@ -597,7 +670,7 @@ void *tl_ld_sym(tl_lib *lib, const char *name)
         const elf_sym *s = lib_find(G.libs[i], name);
         if (s) return sym_value(G.libs[i], s);
     }
-    return NULL;
+    return icu_sym_any(name);
 }
 
 /* dlsym(handle) as bionic's: the library, then what it needs, breadth-first (ART finds a dependency's JNI_OnLoad this way:
@@ -612,10 +685,18 @@ void *tl_ld_sym_deep(tl_lib *lib, const char *name, tl_lib **found_in)
     }
     const elf_sym *s = lib_find(lib, name);
     if (s) { if (found_in) *found_in = lib; return sym_value(lib, s); }
+    {
+        void *r = icu_sym_in(lib, name);
+        if (r) { if (found_in) *found_in = lib; return r; }
+    }
     build_scope(lib);
     for (int i = 0; i < lib->ndeps; i++) {
         s = lib_find(lib->deps[i], name);
         if (s) { if (found_in) *found_in = lib->deps[i]; return sym_value(lib->deps[i], s); }
+    }
+    for (int i = 0; i < lib->ndeps; i++) {
+        void *r = icu_sym_in(lib->deps[i], name);
+        if (r) { if (found_in) *found_in = lib->deps[i]; return r; }
     }
     return NULL;
 }
@@ -2567,7 +2648,7 @@ static tl_lib *map_library(const char *name, uint8_t *file, size_t flen)
         /* No AOT dylib and the JIT alias is out of adrp range:
            patching this library would corrupt its adrp sites.
            Fail this library only; AOT libraries above still load. */
-        tl_log_line("ld: %s: no AOT dylib and the JIT alias is too far for adrp src=0e04bc77", name);
+        tl_log_line("ld: %s: no AOT dylib and the JIT alias is too far for adrp src=0a894934", name);
         free(flags); free(mix); free(phs);
         return NULL;
     } else if (g_aot.on ? !aot_alloc((npages + nstub + 2) * PAGE, &rx, &rw) : !tl_xmem_alloc((npages + nstub + 2) * PAGE, &rx, &rw)) {
@@ -3010,7 +3091,7 @@ static tl_lib *load_locked(const char *name, int depth, bool system)
         ptrdiff_t d = tl_xmem_delta();
         if (d > ((ptrdiff_t)3 << 30) || d < -((ptrdiff_t)3 << 30)) {
             static bool said_far;
-            if (!said_far) { said_far = true; tl_log_line("ld: the writable and executable views are %td MiB apart: too far for adrp; only AOT dylibs load src=0e04bc77", d >> 20); }
+            if (!said_far) { said_far = true; tl_log_line("ld: the writable and executable views are %td MiB apart: too far for adrp; only AOT dylibs load src=0a894934", d >> 20); }
         }
     }
     L = map_library(name, file, flen);
@@ -3039,10 +3120,10 @@ static tl_lib *load_locked(const char *name, int depth, bool system)
         proof_libs++;
         if (L->aot) proof_aot++;
         if (proof_libs <= 16)
-            tl_log_line("AOT·%s dlopen=%s 绑定=过 未解析=%u 镜像=%s src=0e04bc77",
+            tl_log_line("AOT·%s dlopen=%s 绑定=过 未解析=%u 镜像=%s src=0a894934",
                         L->name, L->aot ? "过" : "未用",
                         L->n_unresolved, L->aot ? "AOT" : "JIT");
-        tl_log_line("AOT证明 加载=%d AOT镜像=%d 未解析合计=%zu src=0e04bc77",
+        tl_log_line("AOT证明 加载=%d AOT镜像=%d 未解析合计=%zu src=0a894934",
                     proof_libs, proof_aot, G.unresolved);
     }
     return L;
@@ -3063,12 +3144,37 @@ static _Thread_local volatile sig_atomic_t g_guard_active;
 static _Thread_local volatile sig_atomic_t g_guard_signal;
 static _Thread_local const char *g_guard_name;
 static _Thread_local const char *g_guard_stage;
+static _Thread_local struct sigaction g_guard_prev_segv;
+static _Thread_local struct sigaction g_guard_prev_bus;
+static _Thread_local struct sigaction g_guard_prev_ill;
 
-static void guard_handler(int sig)
+static void guard_handler(int sig, siginfo_t *info, void *uc)
 {
+    /* A store into a read-only original page is not a load failure:
+     * codewrite carries it out on the writable copy (Dart's libapp BSS
+     * slot, RELRO writes from constructors). Only faults it cannot
+     * emulate fail the load. */
+    if (tl_codewrite_try_handle(sig, info, uc)) return;
     if (g_guard_active) {
         g_guard_signal = sig;
         siglongjmp(g_guard_jump, 1);
+    }
+    /* Not our window (another thread, or between arm and setjmp):
+     * chain to whoever was installed before the guard, never reset
+     * to SIG_DFL -- that would kill the process and lose the crash
+     * guard/codewrite chain underneath. */
+    struct sigaction *prev = sig == SIGBUS ? &g_guard_prev_bus
+                           : sig == SIGILL ? &g_guard_prev_ill
+                                           : &g_guard_prev_segv;
+    if ((prev->sa_flags & SA_SIGINFO) && prev->sa_sigaction
+        && prev->sa_sigaction != guard_handler) {
+        prev->sa_sigaction(sig, info, uc);
+        return;
+    }
+    if (prev->sa_handler != SIG_DFL && prev->sa_handler != SIG_IGN
+        && prev->sa_handler) {
+        prev->sa_handler(sig);
+        return;
     }
     signal(sig, SIG_DFL);
     raise(sig);
@@ -3080,6 +3186,7 @@ typedef struct {
     const char *prev_name, *prev_stage;
     sig_atomic_t prev_active;
     sigjmp_buf prev_jump;
+    struct sigaction prev_segv, prev_bus, prev_ill;
 } guard_state;
 
 static void guard_arm(guard_state *g, const char *name,
@@ -3087,11 +3194,18 @@ static void guard_arm(guard_state *g, const char *name,
 {
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
-    sa.sa_handler = guard_handler;
+    sa.sa_sigaction = guard_handler;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
     sigemptyset(&sa.sa_mask);
     g->armed = sigaction(SIGSEGV, &sa, &g->segv) == 0
         && sigaction(SIGBUS, &sa, &g->bus) == 0
         && sigaction(SIGILL, &sa, &g->ill) == 0;
+    g->prev_segv = g_guard_prev_segv;
+    g->prev_bus = g_guard_prev_bus;
+    g->prev_ill = g_guard_prev_ill;
+    g_guard_prev_segv = g->segv;
+    g_guard_prev_bus = g->bus;
+    g_guard_prev_ill = g->ill;
     g->prev_name = g_guard_name;
     g->prev_stage = g_guard_stage;
     g->prev_active = g_guard_active;
@@ -3107,11 +3221,24 @@ static void guard_disarm(guard_state *g)
 {
     g_guard_active = 0;
     if (g->armed) {
-        sigaction(SIGSEGV, &g->segv, NULL);
-        sigaction(SIGBUS, &g->bus, NULL);
+        /* Codewrite may have been first enabled inside this window
+         * (aot_import enables it during load): it is then the
+         * installed SIGBUS/SIGSEGV handler and the handlers saved
+         * here predate it. Restoring them would silently uninstall
+         * codewrite for the rest of the process -- Kazumi's Dart BSS
+         * store then reached the crash guard and parked the main
+         * thread on a black screen. Rechain codewrite past this
+         * guard instead; restore only when it is not installed. */
+        if (!tl_codewrite_rechain(&g->bus, &g->segv)) {
+            sigaction(SIGSEGV, &g->segv, NULL);
+            sigaction(SIGBUS, &g->bus, NULL);
+        }
         sigaction(SIGILL, &g->ill, NULL);
         g->armed = false;
     }
+    g_guard_prev_segv = g->prev_segv;
+    g_guard_prev_bus = g->prev_bus;
+    g_guard_prev_ill = g->prev_ill;
     g_guard_name = g->prev_name;
     g_guard_stage = g->prev_stage;
     memcpy(g_guard_jump, g->prev_jump, sizeof(g_guard_jump));
@@ -3121,10 +3248,180 @@ static void guard_disarm(guard_state *g)
 static void guard_log_fail(void)
 {
     tl_log_line("libload: name=%s result=fail stage=%s "
-                "reason=signal-%d src=0e04bc77",
+                "reason=signal-%d src=0a894934",
                 g_guard_name ? g_guard_name : "?",
                 g_guard_stage ? g_guard_stage : "?",
                 (int)g_guard_signal);
+}
+
+/* ------------------------------------------------- boot stage + crash guard */
+
+/* Kazumi (2026-12-22): log ended right after
+ * libmediakitandroidhelper init, no first frame, whole
+ * process gone -- the next native step (JNI_OnLoad or a
+ * Dart FFI call into mpv/helper) faulted with nothing
+ * naming it. Stage tracking names the last step reached;
+ * the crash guard writes one synchronous line (signal,
+ * stage, thread, pc/lr resolved to guest lib+symbol,
+ * fault address) to the boot log, then parks the faulting
+ * thread when the fault is in guest code (pc or lr inside
+ * a loaded guest library, including a call through NULL)
+ * so the process degrades instead of flashing out. Faults
+ * outside guest code chain to the previous handler.
+ * Installed before codewrite enables its fault handler, so
+ * codewrite chains here for faults it cannot emulate; the
+ * load/init/JNI_OnLoad guard above temporarily replaces
+ * these handlers and restores them. */
+static char g_boot_stage[96] = "boot";
+static _Atomic int g_crash_parks;
+static struct sigaction g_crash_prev[4];
+static bool g_crash_installed;
+static const int g_crash_sigs[4] = { SIGSEGV, SIGBUS, SIGILL, SIGABRT };
+
+void tl_boot_stage_set(const char *stage)
+{
+    if (stage && stage[0])
+        snprintf(g_boot_stage, sizeof(g_boot_stage), "%s", stage);
+}
+const char *tl_boot_stage(void) { return g_boot_stage; }
+
+static bool is_media_lib(const char *name)
+{
+    if (!name) return false;
+    const char *leaf = strrchr(name, '/');
+    leaf = leaf ? leaf + 1 : name;
+    return strstr(leaf, "mpv") || strstr(leaf, "mediakit")
+        || strstr(leaf, "media_kit") || strstr(leaf, "flutter")
+        || strstr(leaf, "dartjni") || !strcmp(leaf, "libapp.so");
+}
+static void media_stage(const char *phase, const char *name)
+{
+    if (!is_media_lib(name)) return;
+    const char *leaf = strrchr(name, '/');
+    leaf = leaf ? leaf + 1 : name;
+    char stage[96];
+    snprintf(stage, sizeof(stage), "media-kit:%s:%s", phase, leaf);
+    tl_boot_stage_set(stage);
+    tl_log_line("boot: stage=%s lib=%s src=0a894934", stage, leaf);
+}
+
+static void crash_chain(int sig, siginfo_t *info, void *uc)
+{
+    for (int i = 0; i < 4; i++) {
+        if (g_crash_sigs[i] != sig) continue;
+        struct sigaction *prev = &g_crash_prev[i];
+        if ((prev->sa_flags & SA_SIGINFO) && prev->sa_sigaction) {
+            prev->sa_sigaction(sig, info, uc);
+            return;
+        }
+        if (prev->sa_handler != SIG_DFL && prev->sa_handler != SIG_IGN
+            && prev->sa_handler) {
+            prev->sa_handler(sig);
+            return;
+        }
+    }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static void crash_handler(int sig, siginfo_t *info, void *uc)
+{
+    /* A store into a read-only original page (Dart CAS-writing its
+     * libapp BSS slot, computed from the snapshot text pointer) is
+     * emulated on the writable copy and the thread resumes. Parking
+     * it here was Kazumi's black screen at 0 FPS. Only faults
+     * codewrite cannot emulate are crashes. */
+    if (tl_codewrite_try_handle(sig, info, uc)) return;
+    uint64_t pc = 0, lr = 0;
+#if defined(__aarch64__)
+    ucontext_t *u = uc;
+    if (u && u->uc_mcontext) {
+        pc = u->uc_mcontext->__ss.__pc;
+        lr = u->uc_mcontext->__ss.__lr;
+    }
+#else
+    (void)uc;
+#endif
+    const char *pc_lib = NULL, *lr_lib = NULL;
+    const void *pc_sa = NULL, *lr_sa = NULL;
+    const char *pc_sym = pc ? tl_ld_symbol_at((void *)(uintptr_t)pc, &pc_lib, &pc_sa) : NULL;
+    const char *lr_sym = lr ? tl_ld_symbol_at((void *)(uintptr_t)lr, &lr_lib, &lr_sa) : NULL;
+    bool guest = pc_lib || lr_lib
+        || (pc && tl_ld_lib_of((void *)(uintptr_t)pc))
+        || (lr && tl_ld_lib_of((void *)(uintptr_t)lr));
+    int parks = atomic_load(&g_crash_parks);
+    bool park = guest && parks < 4;
+    char tname[64] = "?";
+    pthread_getname_np(pthread_self(), tname, sizeof(tname));
+    char line[1024];
+    int w = snprintf(line, sizeof(line),
+        "crash: signal=%d stage=%s thread=%s main=%d pc=%#llx lib=%s sym=%s+%#lx "
+        "lr=%#llx lrlib=%s lrsym=%s+%#lx fault=%p guest=%d action=%s count=%d src=0a894934\n",
+        sig, g_boot_stage, tname, pthread_main_np() ? 1 : 0,
+        (unsigned long long)pc, pc_lib ? pc_lib : "-",
+        pc_sym ? pc_sym : "-",
+        pc_sa ? (unsigned long)(pc - (uint64_t)(uintptr_t)pc_sa) : 0ul,
+        (unsigned long long)lr, lr_lib ? lr_lib : "-",
+        lr_sym ? lr_sym : "-",
+        lr_sa ? (unsigned long)(lr - (uint64_t)(uintptr_t)lr_sa) : 0ul,
+        info ? info->si_addr : NULL, guest ? 1 : 0,
+        park ? "park-thread-degraded" : "chain", parks + 1);
+    if (w > 0) {
+        if (w >= (int)sizeof(line)) w = (int)sizeof(line) - 1;
+        if (tl_log_sink_fd >= 0) { ssize_t ig = write(tl_log_sink_fd, line, (size_t)w); (void)ig; }
+        ssize_t ig = write(2, line, (size_t)w); (void)ig;
+    }
+    if (park) {
+        atomic_fetch_add(&g_crash_parks, 1);
+        /* Degrade, do not flash out: this thread never
+         * returns into faulted guest code. The UI/watchdog
+         * stay alive and the log above names the fault. */
+        for (;;) pause();
+    }
+    crash_chain(sig, info, uc);
+}
+
+void tl_crash_guard_install(void)
+{
+    if (g_crash_installed) return;
+    tl_thread_altstack();
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = crash_handler;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    int ok = 0;
+    for (int i = 0; i < 4; i++)
+        if (sigaction(g_crash_sigs[i], &sa, &g_crash_prev[i]) == 0) ok++;
+    g_crash_installed = ok == 4;
+    tl_log_line("crash-guard: installed=%d signals=%d stage=%s src=0a894934",
+                g_crash_installed ? 1 : 0, ok, g_boot_stage);
+}
+
+/* JNI_OnLoad under the same guard as load/init: a fault
+ * there (the unguarded step after helper init in the
+ * Kazumi log) becomes a reported failure, not a crash. */
+bool tl_ld_jni_onload_guarded(const char *name, void *fn,
+                              void *vm, int32_t *out_ver)
+{
+    guard_state g;
+    guard_arm(&g, name, "jni-onload");
+    if (sigsetjmp(g_guard_jump, 1) != 0) {
+        guard_log_fail();
+        guard_disarm(&g);
+        char stage[96];
+        snprintf(stage, sizeof(stage), "media-kit:jni-onload-failed:%s",
+                 name ? name : "?");
+        tl_boot_stage_set(stage);
+        return false;
+    }
+    g_guard_active = g.armed ? 1 : 0;
+    media_stage("jni-onload-start", name);
+    int32_t ver = ((int32_t (*)(void *, void *))fn)(vm, NULL);
+    guard_disarm(&g);
+    if (out_ver) *out_ver = ver;
+    media_stage("jni-onload-ok", name);
+    return true;
 }
 
 tl_lib *tl_ld_load(const char *name)
@@ -3138,14 +3435,16 @@ tl_lib *tl_ld_load(const char *name)
         return NULL;
     }
     g_guard_active = g.armed ? 1 : 0;
+    media_stage("load-start", name);
     pthread_mutex_lock(&g_big);
     tl_lib *L = load_locked(name, 0, false);
     pthread_mutex_unlock(&g_big);
     guard_disarm(&g);
     if (L && !L->system)
         tl_log_line("libload: name=%s result=ok "
-                    "stage=relocate reason=none src=0e04bc77",
+                    "stage=relocate reason=none src=0a894934",
                     L->name);
+    if (L) media_stage("load-ok", L->name);
     return L;
 }
 
@@ -3203,15 +3502,18 @@ bool tl_ld_init(tl_lib *lib)
         return false;
     }
     g_guard_active = g.armed ? 1 : 0;
+    bool was_uninit = lib && lib->state < 3;
+    if (was_uninit) media_stage("init-start", lib->name);
     pthread_mutex_lock(&g_big);
     bool ok = init_locked(lib);
     pthread_mutex_unlock(&g_big);
     guard_disarm(&g);
     if (lib && !lib->system)
         tl_log_line("libload: name=%s result=%s stage=init "
-                    "reason=%s src=0e04bc77",
+                    "reason=%s src=0a894934",
                     lib->name, ok ? "ok" : "fail",
                     ok ? "none" : "init");
+    if (lib && ok && was_uninit) media_stage("init-ok", lib->name);
     return ok;
 }
 

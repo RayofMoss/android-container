@@ -40,6 +40,14 @@ typedef struct tl_http_response {
 } tl_http_response;
 
 bool tl_http_perform(const tl_http_request *req, tl_http_response *out);
+/* Geek capture (default off): record container HTTP-stack
+ * requests to a .log file in guest Documents. HTTPS records
+ * connection metadata only (method/url/status/ms/bytes +
+ * header names), never decrypted plaintext; apps that pin
+ * certificates or bypass this stack (native sockets) are
+ * not seen. Sensitive header values are redacted. */
+void apkcontainer_capture_set(bool on, const char *path);
+bool apkcontainer_capture_enabled(void);
 void tl_http_response_free(tl_http_response *r);
 
 #ifdef __cplusplus

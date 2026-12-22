@@ -52,6 +52,7 @@
 #include "apkcontainer_privilege.h"
 /* w71: modifier + ad blocking + speed clock. */
 #include "apkcontainer_mod_adblock.h"
+#include "husk-tl-http.h" /* geek capture switch */
 /* w71: engine-probe shim fallback + proof. */
 #include "apkcontainer-engine-shims.h"
 

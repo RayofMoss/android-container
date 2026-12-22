@@ -477,15 +477,15 @@ static void install_build(void)
     BS("MANUFACTURER", "Google"); BS("BRAND", "google"); BS("MODEL", "Pixel 8"); BS("DEVICE", "shiba"); BS("PRODUCT", "shiba");
     BS("HARDWARE", "shiba"); BS("BOARD", "shiba"); BS("ID", "UP1A.231105.001"); BS("DISPLAY", "UP1A.231105.001");
     BS("TYPE", "user"); BS("TAGS", "release-keys"); BS("HOST", "abfarm"); BS("USER", "android-build");
-    BS("FINGERPRINT", "google/shiba/shiba:14/UP1A.231105.001/11000000:user/release-keys"); BS("BOOTLOADER", "unknown");
+    BS("FINGERPRINT", "google/shiba/shiba:17/UP1A.231105.001/11000000:user/release-keys"); BS("BOOTLOADER", "unknown");
     BS("CPU_ABI", "arm64-v8a"); BS("CPU_ABI2", "armeabi-v7a"); BS("SOC_MODEL", "Tensor G3"); BS("SOC_MANUFACTURER", "Google");
     #undef BS
-    v.l = STR("14"); tl_jni_set_static("android/os/Build$VERSION", "RELEASE", "Ljava/lang/String;", v);
+    v.l = STR("17"); tl_jni_set_static("android/os/Build$VERSION", "RELEASE", "Ljava/lang/String;", v);
     v.l = STR("REL"); tl_jni_set_static("android/os/Build$VERSION", "CODENAME", "Ljava/lang/String;", v);
     v.l = STR("11000000"); tl_jni_set_static("android/os/Build$VERSION", "INCREMENTAL", "Ljava/lang/String;", v);
     v.l = STR("2026-10-05"); tl_jni_set_static("android/os/Build$VERSION", "SECURITY_PATCH", "Ljava/lang/String;", v);
-    v.j = 0; v.i = 34; tl_jni_set_static("android/os/Build$VERSION", "SDK_INT", "I", v);
-    v.j = 0; v.i = 34; tl_jni_set_static("android/os/Build$VERSION", "PREVIEW_SDK_INT", "I", v);
+    v.j = 0; v.i = 37; tl_jni_set_static("android/os/Build$VERSION", "SDK_INT", "I", v);
+    v.j = 0; v.i = 0; tl_jni_set_static("android/os/Build$VERSION", "PREVIEW_SDK_INT", "I", v);
     v.j = 0; v.l = STR("mounted"); tl_jni_set_static("android/os/Environment", "MEDIA_MOUNTED", "Ljava/lang/String;", v);
     v.l = STR("location"); tl_jni_set_static("android/content/Context", "LOCATION_SERVICE", "Ljava/lang/String;", v);
     v.l = STR("window"); tl_jni_set_static("android/content/Context", "WINDOW_SERVICE", "Ljava/lang/String;", v);
@@ -555,10 +555,21 @@ static bool load_native_library(const char *base)
             pthread_mutex_unlock(&g_onload_mu);
         }
         if (onload) {
-            int32_t ver = tl_a32_is_fn((void *)onload)
-                ? tl_a32_jni_onload(owner ? owner : L)
-                : onload(tl_jni_vm(), NULL);
-            tl_log_line("jni: %s JNI_OnLoad -> %#x", base, ver);
+            if (tl_a32_is_fn((void *)onload)) {
+                int32_t ver = tl_a32_jni_onload(owner ? owner : L);
+                tl_log_line("jni: %s JNI_OnLoad -> %#x", base, ver);
+            } else {
+                /* Guarded: a fault in JNI_OnLoad (the step
+                 * after libmediakitandroidhelper init in the
+                 * Kazumi log) degrades to a logged failure;
+                 * the library stays loaded for FFI use. */
+                int32_t ver = 0;
+                if (tl_ld_jni_onload_guarded(base, (void *)onload,
+                                             tl_jni_vm(), &ver))
+                    tl_log_line("jni: %s JNI_OnLoad -> %#x", base, ver);
+                else
+                    tl_log_line("jni: %s JNI_OnLoad failed (guarded, degraded) src=0a894934", base);
+            }
         }
     }
     return true;
@@ -1519,7 +1530,7 @@ void tl_jni_hle_install(void)
     set_str(H.appinfo, "sourceDir", H.apk); set_str(H.appinfo, "publicSourceDir", H.apk);
     set_str(H.appinfo, "nativeLibraryDir", H.native_lib); set_str(H.appinfo, "dataDir", H.data);
     set_str(H.appinfo, "packageName", H.pkg); set_int(H.appinfo, "flags", 0x8000 /* FLAG_HAS_CODE */);
-    set_int(H.appinfo, "targetSdkVersion", 36); set_int(H.appinfo, "minSdkVersion", 24);
+    set_int(H.appinfo, "targetSdkVersion", 37); set_int(H.appinfo, "minSdkVersion", 24);
     /* A Google Play install's split APKs (64-bit libraries, asset packs): where Unity finds its data when it is in a pack. */
     int nsplit = 0;
     while (tl_ld_queued_split(nsplit)) nsplit++;

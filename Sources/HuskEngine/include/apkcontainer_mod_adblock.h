@@ -34,7 +34,7 @@ uint64_t apkcontainer_adblock_blocked_count(void);
 uint64_t apkcontainer_adblock_checked_count(void);
 int apkcontainer_adblock_rule_count(void);
 /* Proof line: adblock: enabled=.. blocked=.. checked=..
- * rules=.. src=0e04bc77 (real counters). */
+ * rules=.. src=0a894934 (real counters). */
 void apkcontainer_adblock_log_proof(void);
 
 /* ---- modifier: own-process memory ---- */

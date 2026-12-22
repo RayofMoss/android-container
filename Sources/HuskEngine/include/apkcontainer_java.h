@@ -79,6 +79,12 @@ unsigned long apkcontainer_java_frames(void);
  * 专用线程未起或卡死时本路仍能锁存降级。非阻塞。 */
 void apkcontainer_java_watchdog_tick(void);
 bool apkcontainer_java_ended(void);
+/* Guest immersive fullscreen (overlay ViewRoot proof
+ * line); template polls to hide the iOS status bar. */
+int apkcontainer_immersive_hidden(void);
+/* Guest requested orientation (Android constant, -1
+ * unspecified); template polls and applies geometry. */
+int apkcontainer_orientation_requested(void);
 /* 应用结束后收尾（join 线程、复位会话）；只在 ENDED 后调一次。 */
 void apkcontainer_java_stop(void);
 /* 前后台切换时暂停/恢复应用（走 tl_javaapp_set_paused）。 */
