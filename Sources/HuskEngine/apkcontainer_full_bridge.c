@@ -68,7 +68,7 @@ NAT(F_call)
     int n = apkcontainer_full_call(op, arg, buf, cap);
     if (n < 0) {
         atomic_fetch_add(&g_fail, 1);
-        tl_log_line("full-guest-native: op=%s failed src=0e04bc77", op);
+        tl_log_line("full-guest-native: op=%s failed src=0a894934", op);
         *ret = L(dvm_new_string_utf8("{\"ok\":0,\"error\":\"call-failed\"}"));
     } else {
         atomic_fetch_add(&g_ok, 1);
@@ -84,7 +84,7 @@ NAT(F_logProof)
     tl_log_line("full-guest-native: mask=%u calls=%lu ok=%lu fail=%lu "
                 "cal=%lu speech=%lu bio=%lu media=%lu cam=%lu rec=%lu "
                 "share=%lu doc=%lu clip=%lu notifAct=%lu btSrv=%lu "
-                "input=%lu status=%lu src=0e04bc77",
+                "input=%lu status=%lu src=0a894934",
                 tl_permissions_get(),
                 atomic_load(&g_calls), atomic_load(&g_ok),
                 atomic_load(&g_fail), atomic_load(&g_cal),

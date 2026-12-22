@@ -42,7 +42,7 @@ static atomic_ulong g_attach, g_user_service;
 void apkcontainer_set_privilege(bool shizuku, bool root)
 {
     atomic_store(&g_flags, (shizuku ? 1 : 0) | (root ? 2 : 0));
-    tl_log_line("privilege: shizuku=%d root=%d src=0e04bc77",
+    tl_log_line("privilege: shizuku=%d root=%d src=0a894934",
                 shizuku ? 1 : 0, root ? 1 : 0);
 }
 
@@ -61,7 +61,7 @@ void apkcontainer_privilege_log_proof(void)
     int f = atomic_load(&g_flags);
     tl_log_line("privilege: shizuku=%d root=%d ping=%lu auth=%lu "
                 "process=%lu su=%lu attach=%lu userService=%lu "
-                "src=0e04bc77",
+                "src=0a894934",
                 f & 1, (f >> 1) & 1,
                 atomic_load(&g_ping), atomic_load(&g_auth),
                 atomic_load(&g_process), atomic_load(&g_su),

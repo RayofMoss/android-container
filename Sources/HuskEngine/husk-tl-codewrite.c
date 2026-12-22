@@ -23,14 +23,18 @@
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/ucontext.h>
+#include <unistd.h>
 
 #include "husk-tl-bionic.h"
 #include "husk-tl-ld.h"
 #include "husk-tl-xmem.h"
 
+extern int tl_log_sink_fd;   /* husk-tl-load.c: container_boot.log */
 static volatile bool g_on;
+static void on_fault(int sig, siginfo_t *info, void *uc);
 static struct sigaction g_prev_bus, g_prev_segv;
 static volatile long g_emulated;
 
@@ -189,26 +193,62 @@ static void chain(struct sigaction *prev, int sig, siginfo_t *info, void *uc)
     signal(sig, SIG_DFL);                                           /* nothing else wants it: let it fault again and end */
 }
 
+bool tl_codewrite_try_handle(int sig, siginfo_t *info, void *uc)
+{
+    if (!g_on || (sig != SIGBUS && sig != SIGSEGV)) return false;
+    ucontext_t *u = uc;
+    if (!u || !u->uc_mcontext) return false;
+    uint64_t pc = u->uc_mcontext->__ss.__pc;
+    /* Relative C++ vtables: `add xN, vtable, slot` with a vtable in the writable copy
+     * lands on the copy of .text, which is not mapped executable. Run the same offset
+     * in the signed image. Must not decode the instruction at the faulting PC first:
+     * that address is often unmapped. */
+    void *exec = tl_ld_aot_exec((const void *)(uintptr_t)pc);
+    bool done = false;
+    if (exec) {
+        u->uc_mcontext->__ss.__pc = (uint64_t)(uintptr_t)exec;
+        done = true;
+    } else if (info && (tl_xmem_is_rx(info->si_addr) || tl_ld_aot_writable(info->si_addr, 1))
+               && emulate(u->uc_mcontext)) {
+        u->uc_mcontext->__ss.__pc += 4;
+        done = true;
+    }
+    if (!done) return false;
+    long n = __atomic_add_fetch(&g_emulated, 1, __ATOMIC_RELAXED);
+    if (n <= 4 && tl_log_sink_fd >= 0) {
+        /* Proof in the boot log that a store into the read-only original
+         * page (Dart's libapp BSS slot) was carried out on the writable
+         * copy instead of parking the thread. Synchronous write only. */
+        char line[192];
+        int w = snprintf(line, sizeof(line),
+            "codewrite: emulated sig=%d pc=%#llx fault=%p count=%ld src=0a894934\n",
+            sig, (unsigned long long)pc, info ? info->si_addr : NULL, n);
+        if (w > 0) { ssize_t ig = write(tl_log_sink_fd, line, (size_t)w); (void)ig; }
+    }
+    return true;
+}
+
+bool tl_codewrite_rechain(const struct sigaction *prev_bus,
+                          const struct sigaction *prev_segv)
+{
+    if (!g_on) return false;
+    struct sigaction cur_bus, cur_segv;
+    if (sigaction(SIGBUS, NULL, &cur_bus) != 0
+        || sigaction(SIGSEGV, NULL, &cur_segv) != 0) return false;
+    if ((cur_bus.sa_flags & SA_SIGINFO) == 0
+        || cur_bus.sa_sigaction != on_fault
+        || (cur_segv.sa_flags & SA_SIGINFO) == 0
+        || cur_segv.sa_sigaction != on_fault) return false;
+    /* Codewrite stays installed; only its chain target moves past the
+     * guard that is being disarmed. */
+    if (prev_bus) g_prev_bus = *prev_bus;
+    if (prev_segv) g_prev_segv = *prev_segv;
+    return true;
+}
+
 static void on_fault(int sig, siginfo_t *info, void *uc)
 {
-    ucontext_t *u = uc;
-    if (g_on) {
-        /* Relative C++ vtables: `add xN, vtable, slot` with a vtable in the writable copy
-         * lands on the copy of .text, which is not mapped executable. Run the same offset
-         * in the signed image. Must not decode the instruction at the faulting PC first:
-         * that address is often unmapped. */
-        void *exec = tl_ld_aot_exec((const void *)(uintptr_t)u->uc_mcontext->__ss.__pc);
-        if (exec) {
-            u->uc_mcontext->__ss.__pc = (uint64_t)(uintptr_t)exec;
-            g_emulated++;
-            return;
-        }
-        if (info && (tl_xmem_is_rx(info->si_addr) || tl_ld_aot_writable(info->si_addr, 1)) && emulate(u->uc_mcontext)) {
-            u->uc_mcontext->__ss.__pc += 4;
-            g_emulated++;
-            return;
-        }
-    }
+    if (tl_codewrite_try_handle(sig, info, uc)) return;
     chain(sig == SIGBUS ? &g_prev_bus : &g_prev_segv, sig, info, uc);
 }
 

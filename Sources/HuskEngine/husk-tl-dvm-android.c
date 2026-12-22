@@ -84,7 +84,7 @@ void tl_javaapp_set_display_size(int w, int h)
     atomic_store(&g_disp_h, h);
     atomic_store(&A.render_requested, true);
     if (ow != w || oh != h)
-        tl_log_line("surface-gl: display %dx%d -> %dx%d render %dx%d src=0e04bc77",
+        tl_log_line("surface-gl: display %dx%d -> %dx%d render %dx%d src=0a894934",
                     ow, oh, w, h, A.cfg.width, A.cfg.height);
 }
 
@@ -223,6 +223,24 @@ static const gl_native k_gles_special[] = {
 /* ================================================================== husk.Native */
 
 void tl_log_note_suppressed(const char *sample);
+/* Guest immersive fullscreen -> template SwiftUI status
+ * bar. The overlay ViewRoot logs fullscreen: immersive=
+ * on/off on every change; intercept it here (same line
+ * is the device-log proof) and expose a poll getter. */
+static atomic_int g_immersive_hidden;
+int apkcontainer_immersive_hidden(void)
+{
+    return atomic_load(&g_immersive_hidden);
+}
+/* Guest requested orientation (Activity.
+ * setRequestedOrientation -> Native.setOrientation);
+ * cfg.set_orientation was NULL, so video landscape
+ * requests did nothing. Template polls and applies. */
+static atomic_int g_orientation_req = -1;
+int apkcontainer_orientation_requested(void)
+{
+    return atomic_load(&g_orientation_req);
+}
 NAT(N_log)
 {
     (void)self; (void)ret;
@@ -240,7 +258,12 @@ NAT(N_log)
         tl_log_note_suppressed(sample);
         return true;
     }
-    tl_log_line("%c/%s: %s", p >= 0 && p < 8 ? lv[p] : '?', tl_jni_string(a[1].l) ? tl_jni_string(a[1].l) : "", tl_jni_string(a[2].l) ? tl_jni_string(a[2].l) : "");
+    const char *msg = tl_jni_string(a[2].l);
+    if (msg && strstr(msg, "fullscreen: immersive=on"))
+        atomic_store(&g_immersive_hidden, 1);
+    else if (msg && strstr(msg, "fullscreen: immersive=off"))
+        atomic_store(&g_immersive_hidden, 0);
+    tl_log_line("%c/%s: %s", p >= 0 && p < 8 ? lv[p] : '?', tl_jni_string(a[1].l) ? tl_jni_string(a[1].l) : "", msg ? msg : "");
     return true;
 }
 /* Assets: the app's APK first, then its splits and asset packs (a Play install keeps a game's data in an install-time asset pack). */
@@ -539,7 +562,11 @@ NAT(N_pickDocuments)
     else tl_javaapp_documents_picked(NULL, 0);     /* no picker here (host tests): the user backed out */
     return true;
 }
-NAT(N_setOrientation) { (void)self; (void)ret; if (A.cfg.set_orientation) A.cfg.set_orientation(a[0].i); return true; }
+NAT(N_setOrientation) { (void)self; (void)ret;
+    atomic_store(&g_orientation_req, a[0].i);
+    tl_log_line("orientation: requested=%d src=0a894934", a[0].i);
+    if (A.cfg.set_orientation) A.cfg.set_orientation(a[0].i);
+    return true; }
 NAT(N_nightMode) { (void)self; (void)a; jvalue v; v.j = A.cfg.night_mode ? 1 : 0; *ret = v; return true; }
 /* 24-hour time as the phone's region and Settings > General > Date & Time choose it: the locale's hour pattern ("j") has no am/pm */
 NAT(N_is24Hour)
@@ -1564,7 +1591,7 @@ static void *gl_main(void *arg)
      * thread take every produced frame; the compositor still
      * displays latest-wins at panel rate. Off = interval 1. */
     if (swapInterval) swapInterval(dpy, tl_vsync120_enabled() ? 0 : 1);
-    tl_log_line("present-0e04bc77: swapInterval=%d vsync120=%d fpsSrc=swaps",
+    tl_log_line("present-0a894934: swapInterval=%d vsync120=%d fpsSrc=swaps",
                 tl_vsync120_enabled() ? 0 : 1, tl_vsync120_enabled());
     overlay ov = { 0 }, appov = { 0 }, appup = { 0 };
     ov_init(&ov);
@@ -1987,7 +2014,7 @@ static void *gl_main(void *arg)
                       if (w47_rate_t0 && w46_swap_done > w47_rate_t0)
                           w47_rate = (double)(w45_swaps - w47_rate_s0)
                               * 1e9 / (double)(w46_swap_done - w47_rate_t0);
-                      tl_log_line("present-0e04bc77: swaps=%llu swapRate=%.1f fpsSrc=swaps swapMsAvg=%.3f swapMaxMs=%.3f gapOk=%llu/%llu gapHist=%llu,%llu,%llu,%llu,%llu paceSkip=%llu mcSkip=%llu vsync120=%d",
+                      tl_log_line("present-0a894934: swaps=%llu swapRate=%.1f fpsSrc=swaps swapMsAvg=%.3f swapMaxMs=%.3f gapOk=%llu/%llu gapHist=%llu,%llu,%llu,%llu,%llu paceSkip=%llu mcSkip=%llu vsync120=%d",
                                   (unsigned long long)w45_swaps, w47_rate,
                                   (double)w45_swap_ns / 1e6 / (double)w45_swaps,
                                   (double)w46_swap_max_ns / 1e6,

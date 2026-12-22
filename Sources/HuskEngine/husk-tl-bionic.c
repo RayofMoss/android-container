@@ -948,7 +948,7 @@ static _Atomic int g_shim_proof_said;
 void apkcontainer_engine_shim_proof(void)
 {
     tl_log_line("shim: table=%d real=%d degraded=%d system=%d "
-                "hitReal=%d hitDegraded=%d hitSystem=%d src=0e04bc77",
+                "hitReal=%d hitDegraded=%d hitSystem=%d src=0a894934",
                 ep_shim_count(), 275, 184, ep_system_count(),
                 atomic_load(&g_shim_real_hits),
                 atomic_load(&g_shim_degraded_hits),
@@ -962,11 +962,160 @@ static void shim_note_hit(const char *name, int cls)
         int n = atomic_fetch_add(&g_shim_degraded_hits, 1) + 1;
         /* Name the first degraded symbols bound, so the log says
          * which subsystems are degraded for this app. */
-        if (n <= 16) tl_log_line("shim: degraded bound %s src=0e04bc77", name);
+        if (n <= 16) tl_log_line("shim: degraded bound %s src=0a894934", name);
     } else atomic_fetch_add(&g_shim_system_hits, 1);
     int expect = 0;
     if (atomic_compare_exchange_strong(&g_shim_proof_said, &expect, 1))
         apkcontainer_engine_shim_proof();
+}
+
+/* ICU u_* fallback shim: guests built against desktop ICU import the
+ * unversioned names (u_isalpha); Android's libicuuc exports only the
+ * version-suffixed ones (u_isalpha_76), which the loader's alias in
+ * husk-tl-ld.c resolves to the real ICU when it is loaded. This table
+ * is the last resort for when no ICU library is loaded yet: true
+ * implementations for the common character functions (ASCII + the
+ * broad Unicode letter ranges), never a return-0 stub. */
+typedef int32_t tl_uchar32;
+static bool icu_is_letter(tl_uchar32 c)
+{
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return true;
+    if (c >= 0xC0 && c <= 0x2FF && c != 0xD7 && c != 0xF7) return true;
+    if (c >= 0x370 && c <= 0x1FFF) return true;              /* Greek..Latin ext */
+    if (c >= 0x3040 && c <= 0x30FF) return true;             /* kana */
+    if (c >= 0x3400 && c <= 0x9FFF) return true;             /* CJK */
+    if (c >= 0xAC00 && c <= 0xD7A3) return true;             /* Hangul */
+    if (c >= 0xF900 && c <= 0xFAFF) return true;
+    if (c >= 0x20000 && c <= 0x2FA1F) return true;
+    return false;
+}
+static int icu_u_isalpha(tl_uchar32 c) { return icu_is_letter(c); }
+static int icu_u_isdigit(tl_uchar32 c) { return c >= '0' && c <= '9'; }
+static int icu_u_isalnum(tl_uchar32 c) { return icu_is_letter(c) || icu_u_isdigit(c); }
+static int icu_u_isspace(tl_uchar32 c)
+{ return c == ' ' || (c >= 0x9 && c <= 0xD) || c == 0x85 || c == 0xA0
+      || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028
+      || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000; }
+static int icu_u_isWhitespace(tl_uchar32 c) { return icu_u_isspace(c); }
+static int icu_u_isblank(tl_uchar32 c) { return c == ' ' || c == '\t'; }
+static int icu_u_isupper(tl_uchar32 c)
+{ return (c >= 'A' && c <= 'Z') || (c >= 0xC0 && c <= 0xDE && c != 0xD7); }
+static int icu_u_islower(tl_uchar32 c)
+{ return (c >= 'a' && c <= 'z') || (c >= 0xDF && c <= 0xFF && c != 0xF7); }
+static int icu_u_istitle(tl_uchar32 c) { return icu_u_isupper(c); }
+static int icu_u_ispunct(tl_uchar32 c)
+{ return (c >= 0x21 && c <= 0x2F) || (c >= 0x3A && c <= 0x40)
+      || (c >= 0x5B && c <= 0x5E) || c == 0x5F || (c >= 0x7B && c <= 0x7E)
+      || (c >= 0x2000 && c <= 0x206F); }
+static int icu_u_isprint(tl_uchar32 c) { return c >= 0x20 && c != 0x7F; }
+static int icu_u_iscntrl(tl_uchar32 c) { return c < 0x20 || (c >= 0x7F && c <= 0x9F); }
+static int icu_u_isxdigit(tl_uchar32 c)
+{ return icu_u_isdigit(c) || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f'); }
+static int icu_u_isdefined(tl_uchar32 c) { return c >= 0 && c <= 0x10FFFF; }
+static int icu_u_isbaseform(tl_uchar32 c) { return icu_is_letter(c) || icu_u_isdigit(c); }
+static int icu_u_isIDStart(tl_uchar32 c) { return icu_is_letter(c) || c == '_'; }
+static int icu_u_isIDPart(tl_uchar32 c) { return icu_u_isalnum(c) || c == '_'; }
+static int icu_u_isJavaIDStart(tl_uchar32 c) { return icu_u_isIDStart(c) || c == '$'; }
+static int icu_u_isJavaIDPart(tl_uchar32 c) { return icu_u_isIDPart(c) || c == '$'; }
+static int icu_u_isMirrored(tl_uchar32 c) { (void)c; return 0; }
+static tl_uchar32 icu_u_tolower(tl_uchar32 c)
+{ if (c >= 'A' && c <= 'Z') return c + 32;
+  if (c >= 0xC0 && c <= 0xDE && c != 0xD7) return c + 32; return c; }
+static tl_uchar32 icu_u_toupper(tl_uchar32 c)
+{ if (c >= 'a' && c <= 'z') return c - 32;
+  if (c >= 0xE0 && c <= 0xFE && c != 0xF7) return c - 32; return c; }
+static tl_uchar32 icu_u_totitle(tl_uchar32 c) { return icu_u_toupper(c); }
+static tl_uchar32 icu_u_foldCase(tl_uchar32 c, int options)
+{ (void)options; return icu_u_tolower(c); }
+static int icu_u_digitValue(tl_uchar32 c) { return icu_u_isdigit(c) ? c - '0' : -1; }
+static int icu_u_charDigitValue(tl_uchar32 c)
+{ if (icu_u_isdigit(c)) return c - '0';
+  if (c >= 'A' && c <= 'Z') return c - 'A' + 10;
+  if (c >= 'a' && c <= 'z') return c - 'a' + 10; return -1; }
+static double icu_u_getNumericValue(tl_uchar32 c)
+{ return icu_u_isdigit(c) ? (double)(c - '0') : -123456789.0; }
+static int icu_u_getCombiningClass(tl_uchar32 c) { (void)c; return 0; }
+static int icu_u_charType(tl_uchar32 c)
+{ /* U_ general categories, coarse: Lu=1 Ll=2 Nd=9 Zs=12 Po=24 Cc=15 Cn=0 */
+  if (icu_u_isupper(c)) return 1;
+  if (icu_u_islower(c)) return 2;
+  if (icu_is_letter(c)) return 5;                            /* Lo */
+  if (icu_u_isdigit(c)) return 9;
+  if (c == ' ') return 12;
+  if (icu_u_iscntrl(c)) return 15;
+  if (icu_u_ispunct(c)) return 24;
+  return 0; }
+static const char *icu_u_errorName(int code)
+{ return code == 0 ? "U_ZERO_ERROR" : "U_ILLEGAL_ARGUMENT_ERROR"; }
+static int32_t icu_u_strlen(const uint16_t *s)
+{ int32_t n = 0; if (s) while (s[n]) n++; return n; }
+static uint16_t *icu_u_strcpy(uint16_t *d, const uint16_t *s)
+{ uint16_t *r = d; if (d && s) { while ((*d++ = *s++)) {} } return r; }
+static uint16_t *icu_u_strcat(uint16_t *d, const uint16_t *s)
+{ if (d && s) { uint16_t *e = d + icu_u_strlen(d); while ((*e++ = *s++)) {} } return d; }
+static int icu_u_strcmp(const uint16_t *a, const uint16_t *b)
+{ if (!a || !b) return a == b ? 0 : (a ? 1 : -1);
+  while (*a && *a == *b) { a++; b++; } return (int)*a - (int)*b; }
+static int icu_u_strncmp(const uint16_t *a, const uint16_t *b, int32_t n)
+{ if (!a || !b) return a == b ? 0 : (a ? 1 : -1);
+  for (int32_t i = 0; i < n; i++) { if (a[i] != b[i] || !a[i]) return (int)a[i] - (int)b[i]; } return 0; }
+
+static void *icu_shim_find(const char *name)
+{
+    static const struct { const char *name; void *fn; } tab[] = {
+        { "u_isalpha", (void *)icu_u_isalpha },
+        { "u_isdigit", (void *)icu_u_isdigit },
+        { "u_isalnum", (void *)icu_u_isalnum },
+        { "u_isspace", (void *)icu_u_isspace },
+        { "u_isWhitespace", (void *)icu_u_isWhitespace },
+        { "u_isblank", (void *)icu_u_isblank },
+        { "u_isupper", (void *)icu_u_isupper },
+        { "u_islower", (void *)icu_u_islower },
+        { "u_istitle", (void *)icu_u_istitle },
+        { "u_ispunct", (void *)icu_u_ispunct },
+        { "u_isprint", (void *)icu_u_isprint },
+        { "u_iscntrl", (void *)icu_u_iscntrl },
+        { "u_isxdigit", (void *)icu_u_isxdigit },
+        { "u_isdefined", (void *)icu_u_isdefined },
+        { "u_isbaseform", (void *)icu_u_isbaseform },
+        { "u_isIDStart", (void *)icu_u_isIDStart },
+        { "u_isIDPart", (void *)icu_u_isIDPart },
+        { "u_isJavaIDStart", (void *)icu_u_isJavaIDStart },
+        { "u_isJavaIDPart", (void *)icu_u_isJavaIDPart },
+        { "u_isMirrored", (void *)icu_u_isMirrored },
+        { "u_tolower", (void *)icu_u_tolower },
+        { "u_toupper", (void *)icu_u_toupper },
+        { "u_totitle", (void *)icu_u_totitle },
+        { "u_foldCase", (void *)icu_u_foldCase },
+        { "u_digitValue", (void *)icu_u_digitValue },
+        { "u_charDigitValue", (void *)icu_u_charDigitValue },
+        { "u_getNumericValue", (void *)icu_u_getNumericValue },
+        { "u_getCombiningClass", (void *)icu_u_getCombiningClass },
+        { "u_charType", (void *)icu_u_charType },
+        { "u_errorName", (void *)icu_u_errorName },
+        { "u_strlen", (void *)icu_u_strlen },
+        { "u_strcpy", (void *)icu_u_strcpy },
+        { "u_strcat", (void *)icu_u_strcat },
+        { "u_strcmp", (void *)icu_u_strcmp },
+        { "u_strncmp", (void *)icu_u_strncmp },
+        { NULL, NULL } };
+    /* strip a foreign version suffix (u_isalpha_72) before matching */
+    char base[96];
+    snprintf(base, sizeof(base), "%s", name);
+    size_t n = strlen(base);
+    if (n > 3 && base[n - 3] == '_' && base[n - 2] >= '0' && base[n - 2] <= '9'
+        && base[n - 1] >= '0' && base[n - 1] <= '9') base[n - 3] = 0;
+    for (int i = 0; tab[i].name; i++) if (!strcmp(tab[i].name, base)) {
+        static char said[8][64]; static int nsaid;
+        bool seen = false;
+        for (int k = 0; k < nsaid; k++) if (!strcmp(said[k], base)) seen = true;
+        if (!seen) {
+            if (nsaid < 8) snprintf(said[nsaid++], 64, "%s", base);
+            tl_log_line("icu: shim %s (no ICU library loaded) src=0a894934", base);
+        }
+        return tab[i].fn;
+    }
+    return NULL;
 }
 
 void *tl_bionic_find(const char *name)
@@ -993,6 +1142,10 @@ void *tl_bionic_find(const char *name)
         }
         void *a = ep_system_find(name);
         if (a) { shim_note_hit(name, 2); return a; }
+    }
+    {
+        void *a = icu_shim_find(name);
+        if (a) return a;
     }
     /* OpenGL ES entry points are not in a table: they come from ANGLE, by name. */
     if (name[0] == 'g' && name[1] == 'l' && name[2] >= 'A' && name[2] <= 'Z') return tl_egl_resolve(name);

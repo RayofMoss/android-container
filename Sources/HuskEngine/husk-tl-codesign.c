@@ -60,6 +60,7 @@
 #include <sys/stat.h>
 #include <arpa/inet.h>
 #include <TargetConditionals.h>
+#include <pthread.h>
 
 #include <mach-o/loader.h>
 #include <mach-o/fat.h>
@@ -277,9 +278,35 @@ static void name_fill_cn_ou(const uint8_t *der, size_t name_pos, size_t name_end
                 memcpy(out->common_name, val, n);
                 out->common_name[n] = '\0';
             }
-            if (ov == 3 && oid[0] == 0x55 && oid[1] == 0x04 && oid[2] == 0x0b && vv == 10 && !out->team_id[0]) {
-                memcpy(out->team_id, val, 10);
-                out->team_id[10] = '\0';
+            /* Team ID OU: accept UTF8/Printable/IA5 (10
+             * bytes) and BMPString (UTF-16BE, 20 bytes);
+             * only [A-Z0-9]{10} counts, keep scanning
+             * past other OUs instead of latching junk. */
+            if (ov == 3 && oid[0] == 0x55 && oid[1] == 0x04 && oid[2] == 0x0b && !out->team_id[0]) {
+                char cand[11] = {0};
+                bool shape = false;
+                if (vv == 10 && (vt == 0x0c || vt == 0x13 || vt == 0x16)) {
+                    memcpy(cand, val, 10);
+                    shape = true;
+                } else if (vv == 20 && vt == 0x1e) {
+                    shape = true;
+                    for (int i = 0; i < 10; i++) {
+                        if (val[i * 2] != 0) { shape = false; break; }
+                        cand[i] = (char)val[i * 2 + 1];
+                    }
+                }
+                if (shape) {
+                    bool valid = true;
+                    for (int i = 0; i < 10; i++) {
+                        char c = cand[i];
+                        if (!((c >= 'A' && c <= 'Z') ||
+                              (c >= '0' && c <= '9'))) {
+                            valid = false;
+                            break;
+                        }
+                    }
+                    if (valid) memcpy(out->team_id, cand, 11);
+                }
             }
             at = seq_end;
         }
@@ -365,6 +392,30 @@ static bool parse_cert_der(const uint8_t *cert_der, size_t cert_len, cert_meta *
     out->subject_len = hlen + vlen;
     size_t subj_end = pos + hlen + vlen;
     name_fill_cn_ou(cert_der, pos, subj_end, out);
+    /* CN fallback: "Apple Development: Name (TEAMID)"
+     * when the subject carries no usable OU. */
+    if (!out->team_id[0] && out->common_name[0]) {
+        size_t cn_len = strlen(out->common_name);
+        if (cn_len >= 12 &&
+            out->common_name[cn_len - 1] == ')' &&
+            out->common_name[cn_len - 12] == '(') {
+            const char *cand =
+                out->common_name + cn_len - 11;
+            bool valid = true;
+            for (int i = 0; i < 10; i++) {
+                char c = cand[i];
+                if (!((c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9'))) {
+                    valid = false;
+                    break;
+                }
+            }
+            if (valid) {
+                memcpy(out->team_id, cand, 10);
+                out->team_id[10] = '\0';
+            }
+        }
+    }
     pos = subj_end;
 
     /* SubjectPublicKeyInfo SEQUENCE */
@@ -456,9 +507,18 @@ static bool chain_add(const uint8_t *der, size_t len)
 /* SideStore/AltStore .p12 files hold only the leaf. Always embed Apple's public WWDR G3
  * so iOS can build a trust path (CSSMERR_TP_NOT_TRUSTED / errno=1 otherwise). */
 #include "husk-tl-codesign-wwdr.inc"
+/* Parallel AOT signing calls husk_codesign_dylib from several
+ * workers; the shared chain is mutated only here (and by
+ * husk_codesign_chain_from_executable before signing starts),
+ * so one mutex around the add makes concurrent signing safe.
+ * Readers in build_cms_signed_data see a stable chain once
+ * the WWDR entry is in. */
+static pthread_mutex_t g_chain_lock = PTHREAD_MUTEX_INITIALIZER;
 static void ensure_wwdr_in_chain(void)
 {
+    pthread_mutex_lock(&g_chain_lock);
     chain_add(k_apple_wwdr_g3, sizeof(k_apple_wwdr_g3));
+    pthread_mutex_unlock(&g_chain_lock);
 }
 
 static bool build_cms_signed_data(const uint8_t *cdhash, size_t cdhash_len,
@@ -968,36 +1028,77 @@ bool husk_p12_info(const uint8_t *p12, size_t p12_len, const char *password,
         return false;
     }
 
-    CFDictionaryRef dict = (CFDictionaryRef)CFArrayGetValueAtIndex(items, 0);
-    SecIdentityRef identity = (SecIdentityRef)CFDictionaryGetValue(dict, kSecImportItemIdentity);
-    SecCertificateRef cert = NULL;
-    if (identity) {
-        SecIdentityCopyCertificate(identity, &cert);
-    } else {
-        cert = (SecCertificateRef)CFDictionaryGetValue(dict, kSecImportItemCertChain);
-        if (cert) CFRetain(cert);
-    }
-
-    if (!cert) {
-        CFRelease(items);
-#if !TARGET_OS_IPHONE
-        macos_cleanup_temp_keychain(kc, kc_path);
-#endif
-        if (err && errlen > 0) snprintf(err, errlen, "No certificate found in .p12 bundle");
-        return false;
-    }
-
-    CFDataRef certData = SecCertificateCopyData(cert);
+    /* Walk every imported identity and its cert chain:
+     * the first item is not always the developer leaf
+     * (multi-identity / chain-first bundles), and
+     * kSecImportItemCertChain is an array, not a cert.
+     * First cert with a usable team wins; otherwise the
+     * first parseable cert is reported team-empty. */
     cert_meta meta;
-    bool parsed = parse_cert_der(CFDataGetBytePtr(certData), (size_t)CFDataGetLength(certData), &meta);
-    CFRelease(certData);
-    CFRelease(cert);
+    memset(&meta, 0, sizeof(meta));
+    bool parsed = false;
+    bool found_cert = false;
+    for (CFIndex i = 0;
+         i < CFArrayGetCount(items) && !meta.team_id[0];
+         i++) {
+        CFDictionaryRef dict =
+            (CFDictionaryRef)CFArrayGetValueAtIndex(items, i);
+        SecCertificateRef candidates[16];
+        CFIndex ncand = 0;
+        SecIdentityRef identity =
+            (SecIdentityRef)CFDictionaryGetValue(
+                dict, kSecImportItemIdentity);
+        SecCertificateRef id_cert = NULL;
+        if (identity) {
+            SecIdentityCopyCertificate(identity, &id_cert);
+            if (id_cert) candidates[ncand++] = id_cert;
+        }
+        CFArrayRef chain =
+            (CFArrayRef)CFDictionaryGetValue(
+                dict, kSecImportItemCertChain);
+        if (chain &&
+            CFGetTypeID(chain) == CFArrayGetTypeID()) {
+            for (CFIndex j = 0;
+                 j < CFArrayGetCount(chain) && ncand < 16;
+                 j++) {
+                SecCertificateRef c =
+                    (SecCertificateRef)
+                        CFArrayGetValueAtIndex(chain, j);
+                if (c) {
+                    CFRetain(c);
+                    candidates[ncand++] = c;
+                }
+            }
+        }
+        for (CFIndex j = 0; j < ncand; j++) {
+            found_cert = true;
+            CFDataRef certData =
+                SecCertificateCopyData(candidates[j]);
+            cert_meta m;
+            bool ok = certData && parse_cert_der(
+                CFDataGetBytePtr(certData),
+                (size_t)CFDataGetLength(certData), &m);
+            if (certData) CFRelease(certData);
+            if (ok && (!parsed || m.team_id[0])) {
+                meta = m;
+                parsed = true;
+            }
+            if (meta.team_id[0]) break;
+        }
+        for (CFIndex j = 0; j < ncand; j++) {
+            CFRelease(candidates[j]);
+        }
+    }
     CFRelease(items);
 
 #if !TARGET_OS_IPHONE
     macos_cleanup_temp_keychain(kc, kc_path);
 #endif
 
+    if (!found_cert) {
+        if (err && errlen > 0) snprintf(err, errlen, "No certificate found in .p12 bundle");
+        return false;
+    }
     if (!parsed) {
         if (err && errlen > 0) snprintf(err, errlen, "Failed to parse X.509 certificate in .p12");
         return false;

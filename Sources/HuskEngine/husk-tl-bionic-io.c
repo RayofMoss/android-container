@@ -32,6 +32,7 @@ bool tl_ld_covers(const void *addr, size_t bytes);
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2071,6 +2072,26 @@ static int b_poll(struct pollfd *fds, unsigned long n, int timeout)
         if (net_trace_fd(fds[i].fd)) { tl_log_line("net: poll(%lu fds, fd[%lu] %d ev %#x, timeout %d) -> %d rev %#x", n, i, fds[i].fd, fds[i].events, timeout, r, r > 0 ? fds[i].revents : 0); break; }
     return r;
 }
+/* ppoll (libmpv's wakeup-pipe wait): Darwin has no ppoll.
+ * Real poll with the timespec timeout; the signal mask is
+ * not swapped (guest fault signals stay host-owned anyway),
+ * counted/logged once so a media-kit log proves the call. */
+static int b_ppoll(struct pollfd *fds, unsigned long n,
+                   const struct timespec *timeout, const void *sigmask)
+{
+    static _Atomic int ppoll_count;
+    int c = atomic_fetch_add(&ppoll_count, 1) + 1;
+    int ms = -1;
+    if (timeout) {
+        long long total = (long long)timeout->tv_sec * 1000
+            + (timeout->tv_nsec + 999999) / 1000000;
+        ms = total > 0x7fffffffLL ? 0x7fffffff : (int)total;
+    }
+    if (c == 1 || c % 1000 == 0)
+        tl_log_line("media-shim: name=ppoll count=%d timeoutMs=%d sigmask=%d src=0a894934",
+                    c, ms, sigmask ? 1 : 0);
+    return b_poll(fds, n, ms);
+}
 static int b_select(int n, fd_set *r, fd_set *w, fd_set *e, struct timeval *tv)
 {
     TL_ERRNO_BEGIN(); int x = select(n, r, w, e, tv); int er = errno; TL_ERRNO_END();
@@ -2133,7 +2154,7 @@ const tl_bionic_entry tl_tab_io[] = {
     TL_WRAP("sigaddset64", b_sigaddset), TL_WRAP("sigdelset64", b_sigdelset),
     TL_WRAP("sigismember", b_sigismember), TL_WRAP("sigismember64", b_sigismember),
     TL_WRAP("sigsuspend", b_sigsuspend), TL_WRAP("sigaltstack", b_sigaltstack), TL_WRAP("raise", b_raise),
-    TL_WRAP("poll", b_poll), TL_WRAP("select", b_select), TL_WRAP("__FD_SET_chk", b___FD_SET_chk),
+    TL_WRAP("poll", b_poll), TL_WRAP("ppoll", b_ppoll), TL_WRAP("select", b_select), TL_WRAP("__FD_SET_chk", b___FD_SET_chk),
     TL_WRAP("__FD_ISSET_chk", b___FD_ISSET_chk), TL_WRAP("__cmsg_nxthdr", b___cmsg_nxthdr),
     TL_WRAP("inotify_init", b_inotify_init), TL_WRAP("inotify_add_watch", b_inotify_add_watch),
     TL_END

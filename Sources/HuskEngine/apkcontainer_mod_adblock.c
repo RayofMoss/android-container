@@ -127,7 +127,7 @@ void apkcontainer_adblock_set_enabled(bool on)
 {
     atomic_store(&g_adblock_on, on ? 1 : 0);
     tl_log_line("adblock: enabled=%d blocked=%llu checked=%llu "
-                "rules=%d src=0e04bc77", on ? 1 : 0,
+                "rules=%d src=0a894934", on ? 1 : 0,
                 (unsigned long long)atomic_load(&g_adblock_blocked),
                 (unsigned long long)atomic_load(&g_adblock_checked),
                 apkcontainer_adblock_rule_count());
@@ -180,7 +180,7 @@ int apkcontainer_adblock_load_rules(const char *path)
     g_rule_hash_built = true;
     pthread_mutex_unlock(&g_rules_lock);
     fclose(f);
-    tl_log_line("adblock: rules extra=%d total=%d src=0e04bc77",
+    tl_log_line("adblock: rules extra=%d total=%d src=0a894934",
                 loaded, apkcontainer_adblock_rule_count());
     return loaded;
 }
@@ -275,7 +275,7 @@ bool apkcontainer_adblock_should_block_host(const char *host)
     if (hit) {
         unsigned long long b =
             atomic_fetch_add(&g_adblock_blocked, 1) + 1;
-        tl_log_line("adblock: blocked=%llu checked=%llu host=%s src=0e04bc77",
+        tl_log_line("adblock: blocked=%llu checked=%llu host=%s src=0a894934",
                     b, (unsigned long long)atomic_load(&g_adblock_checked), buf);
     }
     return hit;
@@ -298,7 +298,7 @@ void apkcontainer_adblock_log_proof(void)
     unsigned long long avg_us = checked
         ? atomic_load(&g_adblock_check_ns) / checked / 1000 : 0;
     tl_log_line("adblock: enabled=%d blocked=%llu checked=%llu "
-                "rules=%d avgUs=%llu maxUs=%llu src=0e04bc77",
+                "rules=%d avgUs=%llu maxUs=%llu src=0a894934",
                 atomic_load(&g_adblock_on) ? 1 : 0,
                 (unsigned long long)atomic_load(&g_adblock_blocked),
                 checked,
@@ -338,7 +338,7 @@ void apkcontainer_time_set(int mode, int64_t fixed_ms,
     atomic_store(&g_time_base_custom_ms, base_c);
     atomic_store(&g_time_speed, sp);
     atomic_store(&g_time_mode, mode);
-    tl_log_line("time: mode=%s offset=%lld speed=%.2f src=0e04bc77",
+    tl_log_line("time: mode=%s offset=%lld speed=%.2f src=0a894934",
                 mode == 1 ? "fixed"
                 : mode == 2 ? "speed"
                 : mode == 3 ? "normal" : "off",
@@ -364,7 +364,7 @@ int64_t apkcontainer_time_now_ms(void)
     }
     if (calls % 1000 == 1) {
         tl_log_line("time: mode=%s offset=%lld calls=%lld "
-                    "src=0e04bc77",
+                    "src=0a894934",
                     mode == 1 ? "fixed"
                     : mode == 2 ? "speed"
                     : mode == 3 ? "normal" : "off",
@@ -393,7 +393,7 @@ void apkcontainer_ip_set(bool enabled, const char *ipv4)
     }
     atomic_store(&g_ip_addr_be, addr);
     atomic_store(&g_ip_on, ok ? 1 : 0);
-    tl_log_line("ip: enabled=%d value=%s src=0e04bc77",
+    tl_log_line("ip: enabled=%d value=%s src=0a894934",
                 ok ? 1 : 0, ok ? ipv4 : "-");
 }
 bool apkcontainer_ip_override(uint32_t *addr_be_out)
@@ -439,7 +439,7 @@ void apkcontainer_mod_set_speed(double factor)
                  real_monotonic_ns());
     atomic_store(&g_speed_anchor_scaled_ns, scaled_now);
     atomic_store(&g_speed, factor);
-    tl_log_line("mod: speed=%.2f src=0e04bc77", factor);
+    tl_log_line("mod: speed=%.2f src=0a894934", factor);
 }
 
 double apkcontainer_mod_speed(void)
@@ -513,7 +513,7 @@ int apkcontainer_mod_attach(uint64_t *writable_bytes_out)
     }
     if (writable_bytes_out) *writable_bytes_out = writable;
     tl_log_line("mod: attach=%d pid=%d regions=%d writableMB=%llu "
-                "src=0e04bc77", regions > 0 ? 1 : 0, (int)getpid(),
+                "src=0a894934", regions > 0 ? 1 : 0, (int)getpid(),
                 regions,
                 (unsigned long long)(writable >> 20));
     return regions > 0 ? regions : -1;
@@ -573,7 +573,7 @@ static bool mod_write_impl(uint64_t addr, int size,
     else atomic_fetch_add(&g_write_fail, 1);
     if (!quiet)
         tl_log_line("mod: write=%s addr=0x%llx size=%d ok=%llu "
-                    "fail=%llu src=0e04bc77", ok ? "ok" : "fail",
+                    "fail=%llu src=0a894934", ok ? "ok" : "fail",
                     (unsigned long long)addr, size,
                     (unsigned long long)atomic_load(&g_write_ok),
                     (unsigned long long)atomic_load(&g_write_fail));
@@ -595,7 +595,7 @@ bool apkcontainer_mod_write_quiet(uint64_t addr, int size,
 void apkcontainer_mod_note_freeze(int entries, int writes,
                                   int fails)
 {
-    tl_log_line("mod: freeze=%d writes=%d fails=%d src=0e04bc77",
+    tl_log_line("mod: freeze=%d writes=%d fails=%d src=0a894934",
                 entries, writes, fails);
 }
 
@@ -664,7 +664,7 @@ int apkcontainer_mod_scan(int type, int mode,
         if (g_scan_type != type || g_hit_count == 0) {
             pthread_mutex_unlock(&g_mod_lock);
             tl_log_line("mod: scanHits=0 refine=1 reason=no-prev "
-                        "src=0e04bc77");
+                        "src=0a894934");
             return 0;
         }
         int kept = 0;
@@ -692,7 +692,7 @@ int apkcontainer_mod_scan(int type, int mode,
             }
         }
         g_hit_count = kept;
-        tl_log_line("mod: scanHits=%d refine=%d type=%d src=0e04bc77",
+        tl_log_line("mod: scanHits=%d refine=%d type=%d src=0a894934",
                     kept, mode, type);
         pthread_mutex_unlock(&g_mod_lock);
         return kept;
@@ -776,7 +776,7 @@ int apkcontainer_mod_scan(int type, int mode,
     }
     if (truncated_out) *truncated_out = truncated;
     tl_log_line("mod: scanHits=%d type=%d mode=%d scannedMB=%llu "
-                "truncated=%d src=0e04bc77", g_hit_count, type, mode,
+                "truncated=%d src=0a894934", g_hit_count, type, mode,
                 (unsigned long long)(scanned >> 20), truncated);
     int n = g_hit_count;
     pthread_mutex_unlock(&g_mod_lock);

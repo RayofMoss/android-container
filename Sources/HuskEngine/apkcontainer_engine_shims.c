@@ -1324,9 +1324,24 @@ static int ep_sigaction(int sig, const ep_bionic_sigaction *act,
             old->sa_flags = sigflags_to_bionic(dold.sa_flags);
         }
     }
-    if (act && sig_install(dsig, act->sa_handler, act->sa_flags,
-                           &act->sa_mask) != 0)
-        return (int)fail_long(-1);
+    if (act) {
+        /* Synchronous fault signals stay with the host (codewrite
+         * emulation + crash guard depend on them), as in
+         * husk-tl-bionic-io.c: record the guest handler for oldact
+         * queries, never install it over the host chain. */
+        if (sig == 4 || sig == 5 || sig == 6 || sig == 7 || sig == 8
+            || sig == 11 || sig == 31) {
+            g_sig_state[dsig].handler = act->sa_handler;
+            g_sig_state[dsig].flags = act->sa_flags;
+            g_sig_state[dsig].mask = act->sa_mask;
+            g_sig_state[dsig].installed =
+                act->sa_handler != (void *)0 && act->sa_handler != (void *)1;
+            return 0;
+        }
+        if (sig_install(dsig, act->sa_handler, act->sa_flags,
+                        &act->sa_mask) != 0)
+            return (int)fail_long(-1);
+    }
     return 0;
 }
 static void *ep_signal(int sig, void *handler) {
@@ -1346,6 +1361,15 @@ static void *ep_signal(int sig, void *handler) {
             prev == (void *)ep_sig_trampoline_info) prev = (void *)0;
     }
     /* BSD signal 语义：SA_RESTART。bionic SA_RESTART=0x10000000 */
+    if (sig == 4 || sig == 5 || sig == 6 || sig == 7 || sig == 8
+        || sig == 11 || sig == 31) {
+        g_sig_state[dsig].handler = handler;
+        g_sig_state[dsig].flags = 0x10000000;
+        memset(&g_sig_state[dsig].mask, 0, sizeof(ep_bionic_sigset));
+        g_sig_state[dsig].installed =
+            handler != (void *)0 && handler != (void *)1;
+        return prev;
+    }
     if (sig_install(dsig, handler, 0x10000000, NULL) != 0) {
         tl_set_guest_errno(errno_to_bionic(errno));
         return (void *)-1;

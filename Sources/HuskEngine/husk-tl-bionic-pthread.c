@@ -22,6 +22,7 @@
 #include <sched.h>
 #include <semaphore.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -575,6 +576,59 @@ static int b_create(pthread_t *out, const guest_attr *attr, void *(*fn)(void *),
     return 0;
 }
 
+/* clone (libmpv/ffmpeg thread spawn): the unresolved stub
+ * returned 0, which the caller reads as "I am the child" and
+ * runs the child path on the parent's stack -- crash-shaped.
+ * CLONE_VM thread clones run fn(arg) on a real detached
+ * pthread (guest stack ignored, 16 MB host stack like
+ * b_create) and return a positive fake tid; fork-like
+ * clones without CLONE_VM fail honestly with ENOSYS. */
+typedef struct { int (*fn)(void *); void *arg; int *ctid; } clone_ctx;
+static void *clone_thunk(void *p)
+{
+    clone_ctx c = *(clone_ctx *)p;
+    free(p);
+    tl_thread_altstack();
+    int r = c.fn(c.arg);
+    if (c.ctid) *c.ctid = 0;   /* CLONE_CHILD_CLEARTID, no futex wake */
+    return (void *)(long)r;
+}
+static int b_clone(int (*fn)(void *), void *stack, int flags, void *arg, ...)
+{
+    (void)stack;
+    static _Atomic int clone_count;
+    static _Atomic int clone_tid = 100000;
+    int c = atomic_fetch_add(&clone_count, 1) + 1;
+    if (!fn) { tl_set_guest_errno(22); return -1; }
+    if (!(flags & 0x00000100)) {   /* no CLONE_VM: a process, not a thread */
+        tl_log_line("media-shim: name=clone count=%d flags=%#x result=enosys src=0a894934", c, flags);
+        tl_set_guest_errno(38);
+        return -1;
+    }
+    va_list ap;
+    va_start(ap, arg);
+    int *ptid = va_arg(ap, int *);
+    int *ctid = va_arg(ap, int *);
+    va_end(ap);
+    clone_ctx *ctx = malloc(sizeof(*ctx));
+    if (!ctx) { tl_set_guest_errno(12); return -1; }
+    ctx->fn = fn; ctx->arg = arg;
+    ctx->ctid = (flags & 0x00200000) ? ctid : NULL;  /* CLONE_CHILD_CLEARTID */
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, 16u << 20);
+    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+    pthread_t t;
+    int r = pthread_create(&t, &a, clone_thunk, ctx);
+    pthread_attr_destroy(&a);
+    if (r) { free(ctx); tl_set_guest_errno(tl_errno_to_guest(r)); return -1; }
+    int tid = atomic_fetch_add(&clone_tid, 1) + 1;
+    if ((flags & 0x00100000) && ptid) *ptid = tid;   /* CLONE_PARENT_SETTID */
+    if ((flags & 0x01000000) && ctid) *ctid = tid;   /* CLONE_CHILD_SETTID */
+    if (c == 1 || c % 100 == 0)
+        tl_log_line("media-shim: name=clone count=%d flags=%#x result=thread tid=%d src=0a894934", c, flags, tid);
+    return tid;
+}
 static int b_kill(pthread_t t, int sig)
 {
     if (getenv("TL_SIGNAL_TRACE")) { char nm[32] = "", tn[32] = ""; pthread_getname_np(pthread_self(), nm, sizeof(nm)); pthread_getname_np(t, tn, sizeof(tn)); tl_log_line("signal[%s]: pthread_kill(%s, %d)", nm, tn, sig); }
@@ -651,6 +705,7 @@ const tl_bionic_entry tl_tab_pthread[] = {
     TL_WRAP("pthread_attr_getschedpolicy", b_attr_getschedpolicy), TL_WRAP("pthread_attr_setinheritsched", b_attr_setinheritsched), TL_WRAP("pthread_attr_getinheritsched", b_attr_getinheritsched), TL_WRAP("pthread_attr_setschedpolicy", b_attr_setschedpolicy),
     TL_WRAP("pthread_getattr_np", b_getattr_np),
     TL_WRAP("pthread_create", b_create), TL_WRAP("pthread_join", b_join), TL_WRAP("pthread_detach", b_detach),
+    TL_WRAP("clone", b_clone),
     TL_DIRECT(pthread_exit), TL_DIRECT(pthread_self), TL_DIRECT(pthread_equal),
     TL_WRAP("pthread_kill", b_kill), TL_WRAP("pthread_setname_np", b_setname_np),
     TL_WRAP("pthread_sigmask", b_sigmask), TL_WRAP("pthread_sigmask64", b_sigmask),

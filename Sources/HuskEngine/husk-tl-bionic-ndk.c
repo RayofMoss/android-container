@@ -903,6 +903,106 @@ static int b_media_zero(void) { return 0; }
 static void *b_AMediaFormat_new(void) { return calloc(1, 64); }
 static void b_media_noop(void) {}
 
+/* Kazumi libmpv imports (2026-12-22 device log): these five
+ * AMedia* and the vk* set below were unresolved, so each call
+ * landed on the return-0 stub. 0 is VK_SUCCESS and a NULL
+ * format string the caller may dereference: crash-shaped.
+ * Safe semantics instead, counted and logged once per symbol
+ * (media-shim: name=... count=1), so the next log proves
+ * whether media-kit init actually called them. */
+static void media_shim_note(const char *name)
+{
+    static _Atomic int counts[16];
+    static const char *names[16];
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&mu);
+    int slot = -1;
+    for (int i = 0; i < 16; i++) {
+        if (names[i] == name) { slot = i; break; }
+        if (!names[i] && slot < 0) slot = i;
+    }
+    if (slot >= 0 && !names[slot]) names[slot] = name;
+    pthread_mutex_unlock(&mu);
+    if (slot < 0) return;
+    int n = atomic_fetch_add(&counts[slot], 1) + 1;
+    if (n == 1 || n % 1000 == 0)
+        tl_log_line("media-shim: name=%s count=%d result=degraded src=0a894934", name, n);
+}
+static const char *b_AMediaFormat_toString(void *fmt)
+{
+    (void)fmt;
+    media_shim_note("AMediaFormat_toString");
+    return "{}";   /* owned by the format on Android; never freed by the caller */
+}
+static bool b_AMediaFormat_getBuffer(void *fmt, const char *name,
+                                     void **data, size_t *size)
+{
+    (void)fmt; (void)name;
+    media_shim_note("AMediaFormat_getBuffer");
+    if (data) *data = NULL;
+    if (size) *size = 0;
+    return false;
+}
+static int b_AMediaCodec_releaseOutputBufferAtTime(void *codec,
+                                                   size_t index,
+                                                   int64_t when_ns)
+{
+    (void)codec; (void)index; (void)when_ns;
+    media_shim_note("AMediaCodec_releaseOutputBufferAtTime");
+    return MEDIA_ERR;
+}
+
+/* Vulkan without MoltenVK: fail cleanly (VK_ERROR_
+ * INITIALIZATION_FAILED = -3), never the stub's 0 =
+ * VK_SUCCESS with untouched out-parameters. If a MoltenVK
+ * is ever configured, forward to it by name instead. */
+#define VK_ERR_INIT (-3)
+static void *b_vkGetInstanceProcAddr(void *instance, const char *name)
+{
+    void *real = tl_vk_resolve("vkGetInstanceProcAddr");
+    if (real) return ((void *(*)(void *, const char *))real)(instance, name);
+    media_shim_note("vkGetInstanceProcAddr");
+    (void)instance; (void)name;
+    return NULL;   /* libplacebo/mpv then disables Vulkan and falls back */
+}
+static int b_vkEnumeratePhysicalDevices(void *instance,
+                                        uint32_t *count, void *devices)
+{
+    void *real = tl_vk_resolve("vkEnumeratePhysicalDevices");
+    if (real) return ((int (*)(void *, uint32_t *, void *))real)(instance, count, devices);
+    media_shim_note("vkEnumeratePhysicalDevices");
+    (void)instance; (void)devices;
+    if (count) *count = 0;
+    return VK_ERR_INIT;
+}
+static void b_vkGetPhysicalDeviceQueueFamilyProperties2(void *device,
+                                                        uint32_t *count,
+                                                        void *props)
+{
+    void *real = tl_vk_resolve("vkGetPhysicalDeviceQueueFamilyProperties2");
+    if (real) { ((void (*)(void *, uint32_t *, void *))real)(device, count, props); return; }
+    media_shim_note("vkGetPhysicalDeviceQueueFamilyProperties2");
+    (void)device; (void)props;
+    if (count) *count = 0;
+}
+static void b_vkGetPhysicalDeviceProperties2(void *device, void *props)
+{
+    void *real = tl_vk_resolve("vkGetPhysicalDeviceProperties2");
+    if (real) { ((void (*)(void *, void *))real)(device, props); return; }
+    media_shim_note("vkGetPhysicalDeviceProperties2");
+    (void)device; (void)props;   /* caller-zeroed struct keeps its sType */
+}
+static int b_vkCreateAndroidSurfaceKHR(void *instance, const void *info,
+                                       const void *alloc, uint64_t *surface)
+{
+    void *real = tl_vk_resolve("vkCreateAndroidSurfaceKHR");
+    if (real) return ((int (*)(void *, const void *, const void *, uint64_t *))real)(instance, info, alloc, surface);
+    media_shim_note("vkCreateAndroidSurfaceKHR");
+    (void)instance; (void)info; (void)alloc;
+    if (surface) *surface = 0;
+    return VK_ERR_INIT;
+}
+
 #define KEY(sym, text) static const char *g_##sym = text;
 KEY(AMEDIAFORMAT_KEY_CHANNEL_COUNT, "channel-count") KEY(AMEDIAFORMAT_KEY_COLOR_FORMAT, "color-format")
 KEY(AMEDIAFORMAT_KEY_COLOR_RANGE, "color-range") KEY(AMEDIAFORMAT_KEY_COLOR_STANDARD, "color-standard")
@@ -1146,7 +1246,16 @@ const tl_bionic_entry tl_tab_ndk[] = {
     TL_WRAP("ASensor_getName", b_ASensor_getName), TL_WRAP("ASensor_getVendor", b_ASensor_getVendor), TL_WRAP("ASensor_getType", b_ASensor_getType),
     TL_WRAP("ASensor_getResolution", b_ASensor_getResolution), TL_WRAP("ASensor_getMinDelay", b_ASensor_getMinDelay),
     /* media */
-    MEDIA_NULL("AMediaCodec_createDecoderByType"), MEDIA_NULL("AMediaExtractor_new"), MEDIA_NULL("AMediaCodec_getOutputFormat"),
+    MEDIA_NULL("AMediaCodec_createDecoderByType"), MEDIA_NULL("AMediaCodec_createEncoderByType"),
+    MEDIA_NULL("AMediaCodec_createCodecByName"), MEDIA_NULL("AMediaExtractor_new"), MEDIA_NULL("AMediaCodec_getOutputFormat"),
+    TL_WRAP("AMediaFormat_toString", b_AMediaFormat_toString),
+    TL_WRAP("AMediaFormat_getBuffer", b_AMediaFormat_getBuffer),
+    TL_WRAP("AMediaCodec_releaseOutputBufferAtTime", b_AMediaCodec_releaseOutputBufferAtTime),
+    TL_WRAP("vkGetInstanceProcAddr", b_vkGetInstanceProcAddr),
+    TL_WRAP("vkEnumeratePhysicalDevices", b_vkEnumeratePhysicalDevices),
+    TL_WRAP("vkGetPhysicalDeviceQueueFamilyProperties2", b_vkGetPhysicalDeviceQueueFamilyProperties2),
+    TL_WRAP("vkGetPhysicalDeviceProperties2", b_vkGetPhysicalDeviceProperties2),
+    TL_WRAP("vkCreateAndroidSurfaceKHR", b_vkCreateAndroidSurfaceKHR),
     MEDIA_NULL("AMediaExtractor_getTrackFormat"), MEDIA_NULL("AMediaCodec_getInputBuffer"), MEDIA_NULL("AMediaCodec_getOutputBuffer"),
     MEDIA_ERRF("AMediaCodec_configure"), MEDIA_ERRF("AMediaCodec_start"), MEDIA_ERRF("AMediaCodec_stop"), MEDIA_ERRF("AMediaCodec_flush"),
     MEDIA_ERRF("AMediaCodec_delete"), MEDIA_ERRF("AMediaCodec_dequeueInputBuffer"), MEDIA_ERRF("AMediaCodec_dequeueOutputBuffer"),

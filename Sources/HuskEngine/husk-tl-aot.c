@@ -15,6 +15,9 @@
 #include <TargetConditionals.h>
 #include <unistd.h>
 #include <zlib.h>
+#include <pthread.h>
+#include <time.h>
+#include <CommonCrypto/CommonDigest.h>
 
 #define PAGE ((uint64_t)16384)
 #define ROUND_UP(x) (((x) + PAGE - 1) & ~(PAGE - 1))
@@ -229,20 +232,39 @@ static bool is_arm64_elf(const uint8_t *p, size_t n)
         && p[4] == 2 && p[5] == 1 && p[18] == 0xb7 && p[19] == 0x00;   /* 64-bit, little-endian, EM_AARCH64 */
 }
 
-/* w71 AOT install proof: per-library conversion/signing lines
- * (first 16, the probe guard口径 for log lines) plus a summary,
+/* AOT install proof + shared cache + parallel prepare.
+ * Per-library lines (first 16, largest first) plus a summary are
  * written to <cache_dir>/aot-proof.txt for the template to echo
  * into the guest container_boot.log at launch, and logged here.
  * Conversion itself is NOT capped at 16 and a library over
  * 96 MiB is still converted (capping either would break apps
- * that install today); oversize is named in its line instead. */
+ * that install today); oversize is named in its line instead.
+ *
+ * Cache: the dylib file name already carries the AOT version
+ * and the .so content hash. A cached entry (container-local or
+ * the shared cross-app cache) is reused only when its signer
+ * tag matches the current certificate tag, its embedded
+ * manifest matches this exact .so, and (shared cache) the
+ * stored sha256 of the dylib still verifies; anything else is
+ * reconverted and re-signed. cert_tag must name the
+ * certificate, never the template/build version, or every
+ * template update would reconvert every library.
+ *
+ * Parallel: workers convert+sign largest-first. The loader
+ * build inside tl_aot_make_dylib serializes on its own mutex
+ * (global build state), so the overlap won here is signing,
+ * file writing and cache copying running beside the next
+ * library's build. In-flight input bytes are budgeted so a
+ * few huge libraries cannot exhaust memory together. Results
+ * land in per-library slots and proof lines are emitted in
+ * sorted order after the join: output is deterministic
+ * regardless of completion order, and one library failing
+ * degrades alone without stopping the rest. */
 static char *g_proof;
 static size_t g_proof_len, g_proof_cap;
-static int g_proof_tried, g_proof_ready, g_proof_skipped, g_proof_oversize, g_proof_shown;
 static void proof_reset(void)
 {
     free(g_proof); g_proof = NULL; g_proof_len = g_proof_cap = 0;
-    g_proof_tried = g_proof_ready = g_proof_skipped = g_proof_oversize = g_proof_shown = 0;
 }
 static void proof_line(const char *fmt, ...)
 {
@@ -263,56 +285,193 @@ static void proof_line(const char *fmt, ...)
     g_proof[g_proof_len++] = '\n';
     g_proof[g_proof_len] = 0;
 }
-static void proof_lib(const char *name, size_t len, const char *what)
+
+static long long now_ms(void)
 {
-    g_proof_tried++;
-    bool over = len > (size_t)96 * 1024 * 1024;
-    if (over) g_proof_oversize++;
-    if (g_proof_shown >= 16) return;
-    g_proof_shown++;
-    proof_line("AOT·%s %s 大小=%zuKiB%s src=0e04bc77", name, what, len >> 10,
-               over ? " 守卫=超96MB仍转换" : "");
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-/* Converts one library into the cache, or leaves a non-library alone. 1 = done (or already there), 0 = not a library,
- * -1 = failed (err has the reason). */
-static int prepare_one(const char *name, const uint8_t *data, size_t len, const char *cache_dir, const uint8_t *p12,
-                       size_t p12_len, const char *password, const char *cert_tag, const char *sign_ident, char *err, size_t errlen)
+static bool file_sha256_hex(const char *path, char out[65])
 {
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    uint8_t buf[65536];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+        CC_SHA256_Update(&ctx, buf, (CC_LONG)n);
+    bool ok = ferror(f) == 0;
+    fclose(f);
+    if (!ok) return false;
+    uint8_t digest[32];
+    CC_SHA256_Final(digest, &ctx);
+    for (int i = 0; i < 32; i++) snprintf(out + i * 2, 3, "%02x", digest[i]);
+    out[64] = 0;
+    return true;
+}
+
+/* A cached dylib is reusable only for this exact .so, made by
+ * this loader version, signed with the current certificate. */
+static bool cache_entry_valid(const char *path, const char *signer_path,
+                              const char *cert_tag, uint64_t so_hash,
+                              size_t so_len, bool check_sha)
+{
+    char tag[256] = "";
+    if (!cert_tag || !read_text(signer_path, tag, sizeof(tag))
+        || strcmp(tag, cert_tag))
+        return false;
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    tl_aot_manifest m;
+    bool ok = fseek(f, (long)MANIFEST_AT, SEEK_SET) == 0
+        && fread(&m, 1, sizeof(m), f) == sizeof(m);
+    fclose(f);
+    if (!ok || memcmp(m.magic, TL_AOT_MAGIC, 8)
+        || m.version != TL_AOT_VERSION
+        || m.so_hash != so_hash || m.so_size != so_len)
+        return false;
+    if (check_sha) {
+        char sha_path[1240], stored[80] = "", actual[65];
+        snprintf(sha_path, sizeof(sha_path), "%s.sha", path);
+        if (!read_text(sha_path, stored, sizeof(stored)))
+            return false;
+        stored[strcspn(stored, " \t\r\n")] = 0;
+        if (!file_sha256_hex(path, actual) || strcmp(stored, actual))
+            return false;
+    }
+    return true;
+}
+
+static bool copy_file(const char *src, const char *dst)
+{
+    if (link(src, dst) == 0) return true;   /* same volume: instant */
+    FILE *in = fopen(src, "rb");
+    if (!in) return false;
+    char tmp[1240];
+    snprintf(tmp, sizeof(tmp), "%s.part-%d-%p", dst, (int)getpid(), (void *)pthread_self());
+    FILE *out = fopen(tmp, "wb");
+    if (!out) { fclose(in); return false; }
+    uint8_t buf[262144];
+    size_t n;
+    bool ok = true;
+    while ((n = fread(buf, 1, sizeof(buf), in)) > 0)
+        if (fwrite(buf, 1, n, out) != n) { ok = false; break; }
+    if (ferror(in)) ok = false;
+    fclose(in);
+    if (fclose(out) != 0) ok = false;
+    if (!ok || rename(tmp, dst) != 0) { unlink(tmp); return false; }
+    return true;
+}
+
+typedef struct {
+    const char *cache_dir, *shared_dir, *password, *cert_tag, *sign_ident;
+    const uint8_t *p12;
+    size_t p12_len;
+} prepare_ctx;
+
+/* Converts one library into the cache, or leaves a non-library
+ * alone. 1 = ready, 0 = not a library, -1 = failed.
+ * *cache: 1 = reused, 2 = converted (miss), 0 = neither. */
+static int prepare_one(const prepare_ctx *ctx, const char *name,
+                       const uint8_t *data, size_t len,
+                       int *cache, long long *convert_ms,
+                       long long *sign_ms, char *err, size_t errlen)
+{
+    *cache = 0;
     if (!is_arm64_elf(data, len)) {
         tl_log_line("aot: %s is not an arm64 ELF library, left alone", name);
-        g_proof_skipped++;
-        proof_lib(name, len, "转换=跳过非arm64 签名=无");
         return 0;
     }
-    char path[1200], signer[1220], tag[256] = "";
-    char dylib[160]; tl_aot_file_name(dylib, sizeof(dylib), tl_aot_hash(data, len), name);
-    snprintf(path, sizeof(path), "%s/%s", cache_dir, dylib);
+    char dylib[160];
+    uint64_t hash = tl_aot_hash(data, len);
+    tl_aot_file_name(dylib, sizeof(dylib), hash, name);
+    char path[1200], signer[1220];
+    snprintf(path, sizeof(path), "%s/%s", ctx->cache_dir, dylib);
     snprintf(signer, sizeof(signer), "%s.signer", path);
-    struct stat st;
-    bool have = stat(path, &st) == 0, signed_now = have && read_text(signer, tag, sizeof(tag)) && cert_tag && !strcmp(tag, cert_tag);
-    char e2[200] = "";
-    bool ok = true;
-    if (!signed_now) {
-        unlink(path);
-        unlink(signer);
-        tl_log_line("aot: converting %s (%zu KiB)", name, len >> 10);
-        ok = tl_aot_make_dylib(name, data, len, path, TARGET_OS_IPHONE, NULL, e2, sizeof(e2));   /* for the platform this runs on */
-        if (ok) {
-            ok = husk_codesign_dylib(path, p12, p12_len, password, sign_ident, e2, sizeof(e2));
-            if (ok && cert_tag) write_text(signer, cert_tag);
-            if (ok) tl_log_line("aot: %s signed", name);
+    /* Container-local hit (template update staging keeps the
+     * old Frameworks): no copy at all. */
+    if (cache_entry_valid(path, signer, ctx->cert_tag, hash, len, false)) {
+        *cache = 1;
+        return 1;
+    }
+    /* Shared cross-app hit: link/copy the signed dylib in. */
+    if (ctx->shared_dir && ctx->shared_dir[0]) {
+        char spath[1200], ssigner[1220];
+        snprintf(spath, sizeof(spath), "%s/%s", ctx->shared_dir, dylib);
+        snprintf(ssigner, sizeof(ssigner), "%s.signer", spath);
+        if (cache_entry_valid(spath, ssigner, ctx->cert_tag, hash, len, true)) {
+            unlink(path);
+            if (copy_file(spath, path)
+                && write_text(signer, ctx->cert_tag)
+                && cache_entry_valid(path, signer, ctx->cert_tag, hash, len, false)) {
+                *cache = 1;
+                return 1;
+            }
+            unlink(path);
+            unlink(signer);
         }
+    }
+    *cache = 2;
+    /* Convert+sign into the shared cache when available (so the
+     * next app/reinstall reuses it), else straight into the
+     * container. Temp name is per-thread; rename publishes. */
+    char target[1200], tsigner[1220];
+    bool to_shared = ctx->shared_dir && ctx->shared_dir[0];
+    snprintf(target, sizeof(target), "%s/%s",
+             to_shared ? ctx->shared_dir : ctx->cache_dir, dylib);
+    snprintf(tsigner, sizeof(tsigner), "%s.signer", target);
+    char tmp[1240];
+    snprintf(tmp, sizeof(tmp), "%s.tmp-%d-%p", target,
+             (int)getpid(), (void *)pthread_self());
+    char e2[200] = "";
+    tl_log_line("aot: converting %s (%zu KiB)", name, len >> 10);
+    long long t0 = now_ms();
+    bool ok = tl_aot_make_dylib(name, data, len, tmp, TARGET_OS_IPHONE,
+                                NULL, e2, sizeof(e2));
+    *convert_ms += now_ms() - t0;
+    if (ok) {
+        t0 = now_ms();
+        ok = husk_codesign_dylib(tmp, ctx->p12, ctx->p12_len,
+                                 ctx->password, ctx->sign_ident,
+                                 e2, sizeof(e2));
+        *sign_ms += now_ms() - t0;
     }
     if (!ok) {
         snprintf(err, errlen, "%s: %s", name, e2);
-        unlink(path);
-        g_proof_skipped++;
-        proof_lib(name, len, "转换=失败 签名=无");
+        unlink(tmp);
         return -1;
     }
-    g_proof_ready++;
-    proof_lib(name, len, signed_now ? "转换=沿用 签名=沿用" : "转换=过 签名=过");
+    if (rename(tmp, target) != 0) {
+        /* Another install published first: reuse theirs if it
+         * verifies, else fall back to our temp as the copy. */
+        if (cache_entry_valid(target, tsigner, ctx->cert_tag, hash, len, to_shared)) {
+            unlink(tmp);
+        } else if (!copy_file(tmp, target)) {
+            snprintf(err, errlen, "%s: %s", name, strerror(errno));
+            unlink(tmp);
+            return -1;
+        } else {
+            unlink(tmp);
+        }
+    }
+    if (ctx->cert_tag) write_text(tsigner, ctx->cert_tag);
+    if (to_shared) {
+        char sha[65], sha_path[1240];
+        if (file_sha256_hex(target, sha)) {
+            snprintf(sha_path, sizeof(sha_path), "%s.sha", target);
+            write_text(sha_path, sha);
+        }
+        unlink(path);
+        if (!copy_file(target, path)) {
+            snprintf(err, errlen, "%s: %s", name, strerror(errno));
+            return -1;
+        }
+        if (ctx->cert_tag) write_text(signer, ctx->cert_tag);
+    }
+    tl_log_line("aot: %s signed", name);
     return 1;
 }
 
@@ -326,8 +485,13 @@ static size_t tar_octal(const uint8_t *p, size_t n)
     for (; i < n && p[i] >= '0' && p[i] <= '7'; i++) v = v * 8 + (size_t)(p[i] - '0');
     return v;
 }
-static int prepare_tar(const uint8_t *t, size_t n, const char *what, const char *cache_dir, const uint8_t *p12, size_t p12_len,
-                       const char *password, const char *cert_tag, const char *sign_ident, char *err, size_t errlen)
+typedef struct {
+    int tried, ready, skipped, oversize, cache_hit, cache_miss;
+    long long convert_ms, sign_ms;
+} sub_stats;
+static int prepare_tar(const prepare_ctx *ctx, const uint8_t *t, size_t n,
+                       const char *what, sub_stats *st,
+                       char *err, size_t errlen)
 {
     int done = 0; size_t off = 0; char longname[256] = "";
     while (off + 512 <= n) {
@@ -350,9 +514,26 @@ static int prepare_tar(const uint8_t *t, size_t n, const char *what, const char 
             const char *base = strrchr(name, '/'); base = base ? base + 1 : name;
             size_t bl = strlen(base);
             if (bl > 3 && !strcmp(base + bl - 3, ".so") && is_arm64_elf(t + off, size)) {
-                int r = prepare_one(base, t + off, size, cache_dir, p12, p12_len, password, cert_tag, sign_ident, err, errlen);
-                if (r < 0) { tl_log_line("aot: %s skipped: %s", base, err); if (errlen) err[0] = 0; }
-                else done += r;
+                int cache = 0;
+                long long cms = 0, sms = 0;
+                int r = prepare_one(ctx, base, t + off, size, &cache,
+                                    &cms, &sms, err, errlen);
+                st->tried++;
+                st->convert_ms += cms;
+                st->sign_ms += sms;
+                if (size > (size_t)96 * 1024 * 1024) st->oversize++;
+                if (cache == 1) st->cache_hit++;
+                if (cache == 2) st->cache_miss++;
+                if (r < 0) {
+                    tl_log_line("aot: %s skipped: %s", base, err);
+                    if (errlen) err[0] = 0;
+                    st->skipped++;
+                } else if (r == 0) {
+                    st->skipped++;
+                } else {
+                    st->ready++;
+                    done += r;
+                }
             }
         }
         off += (size + 511) & ~(size_t)511;
@@ -361,26 +542,185 @@ static int prepare_tar(const uint8_t *t, size_t n, const char *what, const char 
     return done;
 }
 
-int husk_aot_prepare(const char *const *apks, int napks, const char *cache_dir, const uint8_t *p12, size_t p12_len,
-                     const char *password, const char *cert_tag, const char *sign_ident, tl_aot_progress_fn progress, void *user,
-                     char *err, size_t errlen)
+typedef struct {
+    int apk;
+    const tl_zip_entry *e;      /* NULL: apks[apk] is the library file itself */
+    const char *name;
+    uint64_t hint;              /* uncompressed size, for largest-first */
+    int result;                 /* 1 ready, 0 skipped, -1 failed */
+    int cache;                  /* 1 hit, 2 miss, 0 neither */
+    size_t len;
+    sub_stats sub;              /* tar contents, when the entry is a tar */
+    bool is_tar;
+    char err[256];
+} aot_job;
+
+typedef struct {
+    const char *const *apks;
+    tl_zip *z;
+    aot_job *jobs;
+    int njobs;
+    prepare_ctx ctx;
+    tl_aot_progress_fn progress;
+    void *user;
+    pthread_mutex_t lock;
+    pthread_cond_t cond;
+    int next;                   /* next job to hand out */
+    int done;                   /* jobs finished (progress) */
+    uint64_t inflight;          /* input bytes being processed */
+} prepare_pool;
+
+/* In-flight input budget: a few huge libraries converting at
+ * once must not exhaust memory (each also holds its built
+ * image). A single library larger than the budget still runs,
+ * alone. */
+#define AOT_INFLIGHT_BUDGET ((uint64_t)96 * 1024 * 1024)
+
+static void *prepare_worker(void *arg)
 {
+    prepare_pool *pool = arg;
+    for (;;) {
+        pthread_mutex_lock(&pool->lock);
+        aot_job *job = NULL;
+        while (pool->next < pool->njobs) {
+            aot_job *cand = &pool->jobs[pool->next];
+            if (pool->inflight > 0
+                && pool->inflight + cand->hint > AOT_INFLIGHT_BUDGET) {
+                pthread_cond_wait(&pool->cond, &pool->lock);
+                continue;
+            }
+            job = cand;
+            pool->next++;
+            pool->inflight += job->hint;
+            break;
+        }
+        pthread_mutex_unlock(&pool->lock);
+        if (!job) return NULL;
+
+        const uint8_t *data = NULL;
+        size_t len = 0;
+        bool owned = false;
+        char zerr[160] = "";
+        bool loaded = false;
+        if (!job->e) {
+            FILE *f = fopen(pool->apks[job->apk], "rb");
+            uint8_t *b = NULL; long n = -1;
+            if (f && fseek(f, 0, SEEK_END) == 0 && (n = ftell(f)) > 0
+                && fseek(f, 0, SEEK_SET) == 0 && (b = malloc((size_t)n))
+                && fread(b, 1, (size_t)n, f) == (size_t)n) {
+                data = b; len = (size_t)n; owned = true; loaded = true;
+            } else {
+                free(b);
+                snprintf(job->err, sizeof(job->err), "%s: %s",
+                         job->name, strerror(errno));
+            }
+            if (f) fclose(f);
+        } else if (tl_zip_data(&pool->z[job->apk], job->e,
+                               (size_t)1 << 31, &data, &len, &owned,
+                               zerr, sizeof(zerr))) {
+            loaded = true;
+        } else {
+            snprintf(job->err, sizeof(job->err), "%s: %s", job->name, zerr);
+        }
+        if (loaded && len > 2 && data[0] == 0x1f && data[1] == 0x8b) {
+            size_t ulen = 0;
+            uint8_t *u = gunzip(data, len, &ulen);
+            if (!u) {
+                snprintf(job->err, sizeof(job->err),
+                         "%s: gzip data could not be unpacked", job->name);
+                loaded = false;
+            } else {
+                tl_log_line("aot: %s is gzip data (%zu KiB), %zu KiB unpacked",
+                            job->name, len >> 10, ulen >> 10);
+                if (owned) free((void *)data);
+                data = u; len = ulen; owned = true;
+            }
+        }
+        if (!loaded) {
+            job->result = -1;
+        } else {
+            job->len = len;
+            if (is_arm64_elf(data, len)) {
+                long long cms = 0, sms = 0;
+                job->result = prepare_one(&pool->ctx, job->name, data, len,
+                                          &job->cache, &cms, &sms,
+                                          job->err, sizeof(job->err));
+                job->sub.tried = 1;
+                job->sub.convert_ms = cms;
+                job->sub.sign_ms = sms;
+                if (job->result > 0) job->sub.ready = 1;
+                else job->sub.skipped = 1;
+                if (len > (size_t)96 * 1024 * 1024) job->sub.oversize = 1;
+                if (job->cache == 1) job->sub.cache_hit = 1;
+                if (job->cache == 2) job->sub.cache_miss = 1;
+            } else if (len > 512 && !memcmp(data + 257, "ustar", 5)) {
+                job->is_tar = true;
+                int r = prepare_tar(&pool->ctx, data, len, job->name,
+                                    &job->sub, job->err, sizeof(job->err));
+                job->result = r > 0 ? 1 : 0;
+            } else {
+                tl_log_line("aot: %s is not an arm64 ELF library, left alone",
+                            job->name);
+                job->result = 0;
+                job->sub.tried = 1;
+                job->sub.skipped = 1;
+                if (len > (size_t)96 * 1024 * 1024) job->sub.oversize = 1;
+            }
+        }
+        if (owned) free((void *)data);
+        if (job->result < 0)
+            tl_log_line("aot: %s skipped: %s", job->name, job->err);
+
+        pthread_mutex_lock(&pool->lock);
+        pool->inflight -= job->hint;
+        pool->done++;
+        int done = pool->done;
+        pthread_cond_broadcast(&pool->cond);
+        pthread_mutex_unlock(&pool->lock);
+        if (pool->progress)
+            pool->progress(pool->user, done, pool->njobs, job->name);
+    }
+}
+
+static int job_order(const void *a, const void *b)
+{
+    const aot_job *ja = a, *jb = b;
+    if (ja->hint != jb->hint) return ja->hint > jb->hint ? -1 : 1;
+    return strcmp(ja->name, jb->name);
+}
+
+int husk_aot_prepare2(const char *const *apks, int napks, const char *cache_dir,
+                      const char *shared_cache_dir,
+                      const uint8_t *p12, size_t p12_len,
+                      const char *password, const char *cert_tag,
+                      const char *sign_ident,
+                      tl_aot_progress_fn progress, void *user,
+                      tl_aot_stats *stats, char *err, size_t errlen)
+{
+    long long wall0 = now_ms();
     proof_reset();
     mkdir(cache_dir, 0755);
+    if (shared_cache_dir && shared_cache_dir[0])
+        mkdir(shared_cache_dir, 0755);
     tl_zip *z = calloc((size_t)(napks > 0 ? napks : 1), sizeof(tl_zip));
     if (!z) { snprintf(err, errlen, "out of memory"); return -1; }
-    /* the libraries, by name, from the first APK that has each */
-    typedef struct { int apk; const tl_zip_entry *e; const char *name; } lib;   /* e NULL: apks[apk] is the library file itself */
-    lib *libs = NULL; int nlibs = 0, cap = 0, ready = -1;
+    aot_job *jobs = NULL;
+    int njobs = 0, cap = 0, ready = -1;
     for (int a = 0; a < napks; a++) {
         size_t al = strlen(apks[a]);
         if (al > 3 && !strcmp(apks[a] + al - 3, ".so")) {   /* a library file (the Java runtime's, from the app) */
             const char *slash = strrchr(apks[a], '/'), *base = slash ? slash + 1 : apks[a];
             bool seen = false;
-            for (int k = 0; k < nlibs && !seen; k++) seen = !strcmp(libs[k].name, base);
+            for (int k = 0; k < njobs && !seen; k++) seen = !strcmp(jobs[k].name, base);
             if (seen) continue;
-            if (nlibs == cap) { cap = cap ? cap * 2 : 16; lib *nl = realloc(libs, (size_t)cap * sizeof(lib)); if (!nl) { snprintf(err, errlen, "out of memory"); goto out; } libs = nl; }
-            libs[nlibs++] = (lib){ a, NULL, base };
+            if (njobs == cap) { cap = cap ? cap * 2 : 16; aot_job *nl = realloc(jobs, (size_t)cap * sizeof(aot_job)); if (!nl) { snprintf(err, errlen, "out of memory"); goto out; } jobs = nl; }
+            struct stat st;
+            uint64_t hint = stat(apks[a], &st) == 0 ? (uint64_t)st.st_size : 0;
+            memset(&jobs[njobs], 0, sizeof(aot_job));
+            jobs[njobs].apk = a;
+            jobs[njobs].name = base;
+            jobs[njobs].hint = hint;
+            njobs++;
             continue;
         }
         char zerr[160] = "";
@@ -397,64 +737,122 @@ int husk_aot_prepare(const char *const *apks, int napks, const char *cache_dir, 
             }
             if (!base) continue;
             bool seen = false;
-            for (int k = 0; k < nlibs && !seen; k++) seen = !strcmp(libs[k].name, base);
+            for (int k = 0; k < njobs && !seen; k++) seen = !strcmp(jobs[k].name, base);
             if (seen) continue;
-            if (nlibs == cap) { cap = cap ? cap * 2 : 16; lib *nl = realloc(libs, (size_t)cap * sizeof(lib)); if (!nl) { snprintf(err, errlen, "out of memory"); goto out; } libs = nl; }
-            libs[nlibs++] = (lib){ a, &z[a].entries[i], base };
+            if (njobs == cap) { cap = cap ? cap * 2 : 16; aot_job *nl = realloc(jobs, (size_t)cap * sizeof(aot_job)); if (!nl) { snprintf(err, errlen, "out of memory"); goto out; } jobs = nl; }
+            memset(&jobs[njobs], 0, sizeof(aot_job));
+            jobs[njobs].apk = a;
+            jobs[njobs].e = &z[a].entries[i];
+            jobs[njobs].name = base;
+            jobs[njobs].hint = z[a].entries[i].usize;
+            njobs++;
         }
     }
+    /* Largest first: the long poles start immediately and the
+     * tail is small libraries; order is deterministic. */
+    if (njobs > 1) qsort(jobs, (size_t)njobs, sizeof(aot_job), job_order);
+    if (progress) progress(user, 0, njobs, NULL);
+
+    int workers = njobs < 4 ? njobs : 4;
+    if (workers < 1) workers = 1;
+    prepare_pool pool;
+    memset(&pool, 0, sizeof(pool));
+    pool.apks = apks;
+    pool.z = z;
+    pool.jobs = jobs;
+    pool.njobs = njobs;
+    pool.ctx = (prepare_ctx){ cache_dir, shared_cache_dir, password,
+                              cert_tag, sign_ident, p12, p12_len };
+    pool.progress = progress;
+    pool.user = user;
+    pthread_mutex_init(&pool.lock, NULL);
+    pthread_cond_init(&pool.cond, NULL);
+    pthread_t threads[4];
+    int spawned = 0;
+    for (int i = 0; i < workers; i++) {
+        if (pthread_create(&threads[i], NULL, prepare_worker, &pool) == 0)
+            spawned++;
+        else
+            break;
+    }
+    if (spawned == 0) {
+        prepare_worker(&pool);      /* no threads: run inline */
+        workers = 1;
+    } else {
+        for (int i = 0; i < spawned; i++) pthread_join(threads[i], NULL);
+        workers = spawned;
+    }
+    pthread_mutex_destroy(&pool.lock);
+    pthread_cond_destroy(&pool.cond);
+
+    tl_aot_stats st;
+    memset(&st, 0, sizeof(st));
+    st.parallel = workers;
     ready = 0;
-    for (int k = 0; k < nlibs; k++) {
-        if (progress) progress(user, k, nlibs, libs[k].name);
-        const uint8_t *data; size_t len; bool owned = false; char zerr[160] = "";
-        if (!libs[k].e) {
-            FILE *f = fopen(apks[libs[k].apk], "rb");
-            uint8_t *b = NULL; long n = -1;
-            if (f && fseek(f, 0, SEEK_END) == 0 && (n = ftell(f)) > 0 && fseek(f, 0, SEEK_SET) == 0 && (b = malloc((size_t)n))
-                && fread(b, 1, (size_t)n, f) == (size_t)n) { data = b; len = (size_t)n; owned = true; }
-            else { free(b); b = NULL; }
-            if (f) fclose(f);
-            if (!b) { snprintf(err, errlen, "%s: %s", libs[k].name, strerror(errno)); ready = -1; goto out; }
-        } else if (!tl_zip_data(&z[libs[k].apk], libs[k].e, (size_t)1 << 31, &data, &len, &owned, zerr, sizeof(zerr))) {
-            snprintf(err, errlen, "%s: %s", libs[k].name, zerr); ready = -1; goto out;
+    int shown = 0;
+    for (int k = 0; k < njobs; k++) {
+        aot_job *job = &jobs[k];
+        if (job->is_tar) {
+            /* One tried line-less entry; its contents are in
+             * the cache/ms counters only. */
+            st.tried += 1;
+            if (job->result > 0) st.ready += 1;
+            else st.skipped += 1;
+            if (job->len > (size_t)96 * 1024 * 1024) st.oversize += 1;
+        } else {
+            st.tried += job->sub.tried;
+            st.ready += job->sub.ready;
+            st.skipped += job->sub.skipped;
+            st.oversize += job->sub.oversize;
         }
-        if (len > 2 && data[0] == 0x1f && data[1] == 0x8b) {
-            size_t ulen = 0;
-            uint8_t *u = gunzip(data, len, &ulen);
-            if (!u) { if (owned) free((void *)data); snprintf(err, errlen, "%s: gzip data could not be unpacked", libs[k].name); ready = -1; goto out; }
-            tl_log_line("aot: %s is gzip data (%zu KiB), %zu KiB unpacked", libs[k].name, len >> 10, ulen >> 10);
-            if (owned) free((void *)data);
-            data = u; len = ulen; owned = true;
-        }
-        int r;
-        if (is_arm64_elf(data, len))
-            r = prepare_one(libs[k].name, data, len, cache_dir, p12, p12_len, password, cert_tag, sign_ident, err, errlen);
-        else if (len > 512 && !memcmp(data + 257, "ustar", 5))
-            r = prepare_tar(data, len, libs[k].name, cache_dir, p12, p12_len, password, cert_tag, sign_ident, err, errlen);
-        else {
-            tl_log_line("aot: %s is not an arm64 ELF library, left alone", libs[k].name);
-            r = 0;
-        }
-        if (owned) free((void *)data);
-        if (r < 0) {
-            /* one library that will not convert must not stop the rest: JIT-less still runs on those that did */
-            tl_log_line("aot: %s skipped: %s", libs[k].name, err);
-            if (errlen) err[0] = 0;
-            continue;
-        }
-        ready += r;
+        st.cache_hit += job->sub.cache_hit;
+        st.cache_miss += job->sub.cache_miss;
+        st.convert_ms += job->sub.convert_ms;
+        st.sign_ms += job->sub.sign_ms;
+        ready += job->is_tar ? (job->result > 0 ? 1 : 0) : job->sub.ready;
+        if (job->is_tar) continue;   /* tar contents have no per-lib line */
+        if (shown >= 16) continue;
+        shown++;
+        const char *what = job->result > 0
+            ? (job->cache == 1 ? "转换=沿用 签名=沿用" : "转换=过 签名=过")
+            : (job->result == 0 ? "转换=跳过非arm64 签名=无"
+                                : "转换=失败 签名=无");
+        proof_line("AOT·%s %s 大小=%zuKiB%s src=0a894934",
+                   job->name, what, job->len >> 10,
+                   job->len > (size_t)96 * 1024 * 1024
+                       ? " 守卫=超96MB仍转换" : "");
     }
-    if (progress) progress(user, nlibs, nlibs, NULL);
-    proof_line("AOT证明 尝试=%d 转换签名=%d 跳过=%d 超96MB=%d 逐库行=%d/16 src=0e04bc77",
-               g_proof_tried, g_proof_ready, g_proof_skipped,
-               g_proof_oversize, g_proof_shown);
+    /* Tar libraries count in 尝试 but have no per-lib line;
+     * shown counts only lined libraries, capped at 16. */
+    int lined = 0;
+    for (int k = 0; k < njobs; k++) if (!jobs[k].is_tar) lined++;
+    int shown_want = lined < 16 ? lined : 16;
+    st.wall_ms = now_ms() - wall0;
+    proof_line("AOT证明 尝试=%d 转换签名=%d 缓存命中=%d 缓存未命中=%d "
+               "跳过=%d 超96MB=%d 并行=%d 逐库行=%d/16 src=0a894934",
+               st.tried, st.ready, st.cache_hit, st.cache_miss,
+               st.skipped, st.oversize, st.parallel, shown_want);
     {
         char proof_path[1200];
         snprintf(proof_path, sizeof(proof_path), "%s/aot-proof.txt", cache_dir);
         if (g_proof) write_text(proof_path, g_proof);
     }
+    if (stats) *stats = st;
+    if (errlen) err[0] = 0;
 out:
     for (int a = 0; a < napks; a++) if (z[a].map) tl_zip_close(&z[a]);
-    free(z); free(libs);
+    free(z); free(jobs);
     return ready;
+}
+
+int husk_aot_prepare(const char *const *apks, int napks, const char *cache_dir,
+                     const uint8_t *p12, size_t p12_len,
+                     const char *password, const char *cert_tag,
+                     const char *sign_ident,
+                     tl_aot_progress_fn progress, void *user,
+                     char *err, size_t errlen)
+{
+    return husk_aot_prepare2(apks, napks, cache_dir, NULL, p12, p12_len,
+                             password, cert_tag, sign_ident,
+                             progress, user, NULL, err, errlen);
 }

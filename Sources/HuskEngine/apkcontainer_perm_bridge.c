@@ -174,7 +174,7 @@ NAT(P_logProof)
     (void)self; (void)a;
     if (&apkcontainer_perm_log_proof) apkcontainer_perm_log_proof();
     tl_log_line("perm-guest: mask=%u check=%lu req=%lu grant=%lu deny=%lu "
-                "locFix=%lu notifPosted=%lu photo=%lu pick=%lu src=overlay-0e04bc77",
+                "locFix=%lu notifPosted=%lu photo=%lu pick=%lu src=overlay-0a894934",
                 tl_permissions_get(),
                 atomic_load(&g_check), atomic_load(&g_req),
                 atomic_load(&g_grant), atomic_load(&g_deny),

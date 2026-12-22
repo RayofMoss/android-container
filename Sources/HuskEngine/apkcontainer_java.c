@@ -147,6 +147,12 @@ static void *launch_thread(void *arg)
         int fd = open(g_args.log, O_WRONLY | O_CREAT | O_APPEND, 0644);
         if (fd >= 0) tl_log_sink_fd = fd;
     }
+    /* Crash guard before any guest code runs (codewrite's
+     * fault handler chains here later): a guest-library
+     * fault is logged with its boot stage and parks that
+     * thread instead of flashing the whole process out. */
+    tl_boot_stage_set("java-boot");
+    tl_crash_guard_install();
     tl_hle_set_ca_bundle(g_args.ca[0] ? g_args.ca : NULL);
 
     /* W11：Java 信任库目录必须在 java_boot 之前接好（与 W8 的 AOT 目录
@@ -254,6 +260,8 @@ static void *launch_thread(void *arg)
                         g_args.insets[2], g_args.insets[3] },
             .night_mode = g_args.night != 0,
         };
+        tl_boot_stage_set("app-start");
+        tl_log_line("boot: stage=app-start src=0a894934");
         tl_log_line("java: starting %s, render %dx%d display %dx%d density %.3f (runtime %s)",
                     g_args.apk, g_args.width, g_args.height,
                     g_args.display_width, g_args.display_height,
