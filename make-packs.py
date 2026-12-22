@@ -22,7 +22,7 @@ import sys
 import zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-STAMP = "android-container-1.0.0-0e04bc77"
+STAMP = "android-container-1.0.1-52259de0"
 
 
 def collect_runtime():
@@ -61,7 +61,7 @@ def build(entries, manifest_name, manifest_obj, out_base):
                       "sha256": hashlib.sha256(data)
                       .hexdigest()})
         blobs.append(data)
-    manifest = {"version": "1.0.0", "stamp": STAMP,
+    manifest = {"version": "1.0.1", "stamp": STAMP,
                 "files": files}
     manifest.update(manifest_obj)
     mdata = json.dumps(manifest, sort_keys=True,
@@ -110,11 +110,11 @@ def main():
     out["runtime"] = build(
         collect_runtime(), "runtime-manifest.json",
         {"kind": "runtime"},
-        os.path.join(ROOT, "AndroidContainerRunPack-1.0.0"))
+        os.path.join(ROOT, "AndroidContainerRunPack-1.0.1"))
     out["geek"] = build(
         collect_geek(geek_binary), "geek-manifest.json",
         {"kind": "geek"},
-        os.path.join(ROOT, "AndroidContainerGeek-1.0.0"))
+        os.path.join(ROOT, "AndroidContainerGeek-1.0.1"))
     print(json.dumps(out, indent=2))
 
 

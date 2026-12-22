@@ -164,6 +164,7 @@ public final class AppRunner {
     public static void run(String activityClass, String applicationClass) throws Exception {
         android.webkit.MimeTypeMap.huskInstallDefault();
         KeyStoreProvider.install();
+        SunX509Provider.install();
         Looper.prepareMainLooper();
         sHandler = new Handler(Looper.getMainLooper());
         /* as RuntimeInit: there is always a default handler (apps wrap it and call through). Android's kills the app; this one
@@ -208,7 +209,7 @@ public final class AppRunner {
                 + "continuing to launcher: " + t);
             android.util.Log.i("Husk",
                 "boot: stage=app-oncreate result=threw "
-                + "src=overlay-0e04bc77");
+                + "src=overlay-0a894934");
         }
         /* as the system after boot: receivers in the manifest hear the device is up and the user is present, so WorkManager
            and the app's own start-up jobs run before the first activity */
@@ -226,8 +227,15 @@ public final class AppRunner {
         sLauncherClass = activityClass;
         sLauncherIntent = main;
         sLauncherInfo = launcher;
-        sHomeActivity = launch(activityClass, main, null, -1, launcher);
+        /* First-frame watchdog starts BEFORE launch: a guest
+         * blocked inside onCreate/onResume (Kazumi: Flutter
+         * plugin registration, poll=0, frames=0) never reaches
+         * Looper.loop, so a watchdog started after launch --
+         * and one requiring heartbeat/frame > 0 -- is blind
+         * exactly there. */
         startFreezeWatchdog();
+        sHomeActivity = launch(activityClass, main, null, -1, launcher);
+        stage("looper");
         Looper.loop();
     }
     public static Application application() { Application a = android.app.ActivityThread.currentActivityThread().huskInitialApplication(); return a != null ? a : sApp; }
@@ -507,7 +515,7 @@ public final class AppRunner {
         android.util.Log.i("Husk",
             "back: root finish ignored, home kept level="
             + (sStack.size() <= 1 ? "stay" : "home")
-            + " stack=" + sStack.size() + " src=overlay-0e04bc77");
+            + " stack=" + sStack.size() + " src=overlay-0a894934");
     }
     private static void clearFinished(Activity a) {
         try {
@@ -553,7 +561,7 @@ public final class AppRunner {
         if (sLauncherClass == null || sHandler == null) return;
         android.util.Log.i("Husk",
             "back: level=home relaunch=1 why=" + why
-            + " stack=0 src=overlay-0e04bc77");
+            + " stack=0 src=overlay-0a894934");
         sHandler.post(() -> {
             if (!sStack.isEmpty()) return;
             try {
@@ -594,7 +602,7 @@ public final class AppRunner {
             bringHome("moveTaskToBack");
             android.util.Log.i("Husk",
                 "back: moveTaskToBack ignored, home kept level=stay"
-                + " stack=" + sStack.size() + " src=overlay-0e04bc77");
+                + " stack=" + sStack.size() + " src=overlay-0a894934");
             return true;
         }
         Native.exit();
@@ -689,7 +697,7 @@ public final class AppRunner {
             sb.append("freeze-stack: why=").append(why)
               .append(" thread=").append(main.getName())
               .append(" state=").append(main.getState())
-              .append(" src=overlay-0e04bc77\n");
+              .append(" src=overlay-0a894934\n");
             StackTraceElement[] st = main.getStackTrace();
             int n = Math.min(st.length, 40);
             for (int i = 0; i < n; i++)
@@ -702,6 +710,16 @@ public final class AppRunner {
             android.util.Log.w("Husk", "freeze-stack: dump failed " + t);
         }
     }
+    /* Last lifecycle stage entered, for the first-frame
+     * verdict line (where the main thread is stuck). */
+    private static volatile String sStage = "boot";
+    public static void stage(String stage) {
+        if (!stage.equals(sStage)) {
+            sStage = stage;
+            android.util.Log.i("Husk", "boot: stage=" + stage
+                + " src=overlay-0a894934");
+        }
+    }
     private static volatile int sWatchdogGen;
     private static void startFreezeWatchdog() {
         final int gen = ++sWatchdogGen;
@@ -709,6 +727,9 @@ public final class AppRunner {
             long lastBeat = -1, beatStaleSince = 0;
             long lastFrame = -1, frameStaleSince = 0;
             int dumps = 0;
+            long watchStart = SystemClock.uptimeMillis();
+            boolean firstFrameReported = false;
+            long firstFrameNoneAt = 0;
             /* w71: one watchdog per session generation; the
              * old thread kept dumping heartbeat-stale for a
              * dead session (main state=NEW) every second. */
@@ -719,6 +740,26 @@ public final class AppRunner {
                 long frame = android.view.Choreographer.huskLastFrameMs();
                 if (beat != lastBeat) { lastBeat = beat; beatStaleSince = now; }
                 if (frame != lastFrame) { lastFrame = frame; frameStaleSince = now; }
+                /* First frame verdict: ok once a choreographer
+                 * frame lands; none (with main stack) when 5s
+                 * pass with frame=0 -- including beat=0, the
+                 * blocked-before-Looper.loop shape. */
+                if (!firstFrameReported && frame > 0) {
+                    firstFrameReported = true;
+                    android.util.Log.i("Husk", "first-frame: result=ok waitedMs="
+                        + (now - watchStart) + " beat=" + beat
+                        + " stage=" + sStage + " src=overlay-0a894934");
+                } else if (!firstFrameReported && frame == 0
+                        && now - watchStart > 5000
+                        && now - firstFrameNoneAt > 10000) {
+                    firstFrameNoneAt = now;
+                    android.util.Log.i("Husk", "first-frame: result=none waitedMs="
+                        + (now - watchStart) + " beat=" + beat
+                        + " scheduled=" + (android.view.Choreographer.huskScheduled() ? 1 : 0)
+                        + " stage=" + sStage + " src=overlay-0a894934");
+                    dumpMainStack("first-frame-none");
+                    dumps++;
+                }
                 boolean beatStale = lastBeat > 0 && now - beatStaleSince > 3000;
                 /* static page: no frames is normal; only a
                  * frame stall WITH recent user input counts */
@@ -727,13 +768,13 @@ public final class AppRunner {
                     && sLastInputMs > 0 && now - sLastInputMs < 6000;
                 if (beatStale) {
                     android.util.Log.i("Husk", "freeze-detected: stage=java action=stack beatStaleMs="
-                        + (now - beatStaleSince) + " src=overlay-0e04bc77");
+                        + (now - beatStaleSince) + " src=overlay-0a894934");
                     dumpMainStack("heartbeat-stale");
                     dumps++;
                     beatStaleSince = now; /* re-arm */
                 } else if (frameStale) {
                     android.util.Log.i("Husk", "freeze-detected: stage=java action=stack frameStaleMs="
-                        + (now - frameStaleSince) + " src=overlay-0e04bc77");
+                        + (now - frameStaleSince) + " src=overlay-0a894934");
                     dumpMainStack("frame-stale");
                     dumps++;
                     frameStaleSince = now;
@@ -758,7 +799,7 @@ public final class AppRunner {
                     bringHome("freeze");
                     android.util.Log.i("Husk",
                         "freeze: recovered stage=home stack="
-                        + sStack.size() + " src=overlay-0e04bc77");
+                        + sStack.size() + " src=overlay-0a894934");
                     continue;
                 }
                 if (phase == 11) { dumpMainStack("swift-watchdog"); continue; }
@@ -891,7 +932,7 @@ public final class AppRunner {
                 + " home=" + sBackHome + " stay=" + sBackStay
                 + " stack=" + sStack.size()
                 + " root=" + (rootBefore ? 1 : 0)
-                + " src=overlay-0e04bc77");
+                + " src=overlay-0a894934");
             /* Triple stay-swipe exit counting. A tap after this
              * swipe (before classification) cancels the count. */
             if (!"stay".equals(level)
@@ -900,7 +941,7 @@ public final class AppRunner {
                     "back: count-reset reason="
                     + (!"stay".equals(level) ? level : "tap")
                     + " was=" + sExitCount
-                    + " src=overlay-0e04bc77");
+                    + " src=overlay-0a894934");
                 sExitCount = 0;
             } else {
                 /* Window is between swipes, not between the
@@ -912,12 +953,12 @@ public final class AppRunner {
                 if (sExitCount >= 3) {
                     sExitCount = 0;
                     android.util.Log.i("Husk",
-                        "back: level=exit count=3 src=overlay-0e04bc77");
+                        "back: level=exit count=3 src=overlay-0a894934");
                     Native.openUrl("apkcontainer://back-exit");
                 } else {
                     android.util.Log.i("Husk",
                         "back: level=stay count=" + sExitCount
-                        + " src=overlay-0e04bc77");
+                        + " src=overlay-0a894934");
                     Native.openUrl("apkcontainer://back-hint?count="
                         + sExitCount);
                 }
@@ -941,7 +982,7 @@ public final class AppRunner {
             sLastTouchDownMs = now;
             if (sExitCount > 0) android.util.Log.i("Husk",
                 "back: count-reset reason=touch was="
-                + sExitCount + " src=overlay-0e04bc77");
+                + sExitCount + " src=overlay-0a894934");
             sExitCount = 0;
             sInDown++;
             if (idx >= 0 || down >= 16) {

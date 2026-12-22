@@ -26,11 +26,11 @@ D8_JAR="${D8_JAR:-./d8.jar}"
 [ -x "$JDK/bin/javac" ] || { echo "找不到 JDK：$JDK" >&2; exit 1; }
 [ -f "$D8_JAR" ] || { echo "找不到 d8.jar：$D8_JAR" >&2; exit 1; }
 [ -d "$UPSTREAM/src" ] || { echo "缺 Husk 上游框架源码：$UPSTREAM/src" >&2; exit 1; }
-[ -f "$SRC/husk/AppRunner.java" ] && [ -f "$SRC/husk/InputMethods.java" ] || { echo "缺 overlay 源码" >&2; exit 1; }
+[ -f "$SRC/husk/AppRunner.java" ] && [ -f "$SRC/husk/SunX509Provider.java" ] && [ -f "$SRC/husk/InputMethods.java" ] || { echo "缺 overlay 源码" >&2; exit 1; }
 
 WORK="$(mktemp -d /tmp/back-guard-overlay.XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
-mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/selected/husk" "$WORK/selected/moe/shizuku/server" "$WORK/selected/androidcontainer/shizuku" "$WORK/selected/zed/rainxch/core/data/services/shizuku" "$WORK/selected/android/app/job" "$WORK/selected/android/view" "$WORK/selected/android/os" "$WORK/selected/android/app" "$WORK/selected/android/media" "$WORK/selected/android/location" "$WORK/selected/android/bluetooth/le" "$WORK/selected/android/content" "$WORK/selected/android/speech" "$WORK/selected/android/hardware/biometrics" "$WORK/selected/android/hardware/camera2/params" "$WORK/selected/android/provider" "$WORK/stubs"
+mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/selected/android/animation" "$WORK/selected/android/view/animation" "$WORK/selected/husk" "$WORK/selected/moe/shizuku/server" "$WORK/selected/androidcontainer/shizuku" "$WORK/selected/zed/rainxch/core/data/services/shizuku" "$WORK/selected/android/app/job" "$WORK/selected/android/view" "$WORK/selected/android/os" "$WORK/selected/android/app" "$WORK/selected/android/media" "$WORK/selected/android/location" "$WORK/selected/android/bluetooth/le" "$WORK/selected/android/content" "$WORK/selected/android/speech" "$WORK/selected/android/speech/tts" "$WORK/selected/android/hardware/biometrics" "$WORK/selected/android/hardware/camera2/params" "$WORK/selected/android/provider" "$WORK/stubs"
 
 # 上游 stubs（org.xmlpull 等）先编译成 class 给 javac 当 classpath，不进 dex。
 "$JDK/bin/javac" -nowarn --release 8 -encoding UTF-8 -d "$WORK/stubs" $(find "$UPSTREAM/stubs" -name '*.java' | sort)
@@ -39,11 +39,19 @@ mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/selected/husk" "$WORK/selected/moe/s
   -cp "$WORK/stubs" \
   -sourcepath "$SRC:$UPSTREAM/src:$UPSTREAM/gen-src" \
   -d "$WORK/classes" \
-  "$SRC/husk/AppRunner.java" "$SRC/husk/InputMethods.java" "$SRC/husk/Permissions.java" \
+  "$SRC/husk/AppRunner.java" "$SRC/husk/ViewRoot.java" "$SRC/husk/DecorView.java" "$SRC/husk/SunX509Provider.java" "$SRC/husk/InputMethods.java" "$SRC/husk/Permissions.java" \
   "$SRC/husk/ContextImpl.java" "$SRC/android/app/Activity.java" \
   "$SRC/android/app/NotificationManager.java" "$SRC/android/media/AudioRecord.java" \
   "$SRC/android/location/LocationManager.java" "$SRC/android/app/job/JobScheduler.java" \
   "$SRC/android/view/Choreographer.java" "$SRC/android/view/Display.java" \
+  "$SRC/android/view/ViewAnimationUtils.java" \
+  "$SRC/android/animation/AnimatorInflater.java" \
+  "$SRC/android/animation/FloatArrayEvaluator.java" \
+  "$SRC/android/animation/IntArrayEvaluator.java" \
+  "$SRC/android/animation/PropertyValuesHolder.java" \
+  "$SRC/android/animation/ObjectAnimator.java" \
+  "$SRC/android/animation/Keyframe.java" \
+  "$SRC/android/view/animation/AnimationUtils.java" \
   "$SRC/android/os/MessageQueue.java" "$SRC/android/os/Message.java" \
   "$SRC/android/os/Looper.java" "$SRC/android/os/Handler.java" \
   "$SRC/husk/Bluetooth.java" \
@@ -70,6 +78,7 @@ mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/selected/husk" "$WORK/selected/moe/s
   "$SRC/husk/Full.java" \
   "$SRC/android/app/Notification.java" \
   "$SRC/android/speech/SpeechRecognizer.java" \
+  "$SRC/android/speech/tts/TextToSpeech.java" \
   "$SRC/android/hardware/biometrics/BiometricPrompt.java" \
   "$SRC/android/hardware/biometrics/BiometricManager.java" \
   "$SRC/android/hardware/camera2/CameraManager.java" \
@@ -103,6 +112,9 @@ mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/selected/husk" "$WORK/selected/moe/s
 
 # 只选 AppRunner 本体与它的合成类；依赖类不进 overlay。
 cp "$WORK/classes/husk/"AppRunner*.class "$WORK/selected/husk/"
+cp "$WORK/classes/husk/"ViewRoot*.class "$WORK/selected/husk/"
+cp "$WORK/classes/husk/"DecorView*.class "$WORK/selected/husk/"
+cp "$WORK/classes/husk/"SunX509Provider*.class "$WORK/selected/husk/"
 # W49: InputMethods overlay (fresh InputConnection on show + ime-guest proof).
 cp "$WORK/classes/husk/"InputMethods*.class "$WORK/selected/husk/"
 # W51: permission shadows + bridge (members must cover core dex).
@@ -135,6 +147,14 @@ cp "$WORK/classes/android/content/"ContentProviderResult*.class "$WORK/selected/
 cp "$WORK/classes/android/app/job/"JobScheduler*.class "$WORK/selected/android/app/job/"
 # W41: Choreographer/Display/MessageQueue 副本（含嵌套类）。
 cp "$WORK/classes/android/view/"Choreographer*.class "$WORK/selected/android/view/"
+cp "$WORK/classes/android/view/"ViewAnimationUtils*.class "$WORK/selected/android/view/"
+cp "$WORK/classes/android/animation/"AnimatorInflater*.class "$WORK/selected/android/animation/"
+cp "$WORK/classes/android/animation/"FloatArrayEvaluator*.class "$WORK/selected/android/animation/"
+cp "$WORK/classes/android/animation/"IntArrayEvaluator*.class "$WORK/selected/android/animation/"
+cp "$WORK/classes/android/animation/"PropertyValuesHolder*.class "$WORK/selected/android/animation/"
+cp "$WORK/classes/android/animation/"ObjectAnimator*.class "$WORK/selected/android/animation/"
+cp "$WORK/classes/android/animation/"Keyframe*.class "$WORK/selected/android/animation/"
+cp "$WORK/classes/android/view/animation/"AnimationUtils*.class "$WORK/selected/android/view/animation/"
 cp "$WORK/classes/android/view/Display.class" \
    "$WORK/classes/android/view/Display\$HdrCapabilities.class" \
    "$WORK/classes/android/view/Display\$Mode.class" \
@@ -149,6 +169,7 @@ cp "$WORK/classes/android/os/"Handler.class "$WORK/classes/android/os/"Handler\$
 cp "$WORK/classes/husk/"Full*.class "$WORK/selected/husk/"
 cp "$WORK/classes/android/app/"Notification.class "$WORK/classes/android/app/"Notification\$*.class "$WORK/selected/android/app/"
 cp "$WORK/classes/android/speech/"SpeechRecognizer*.class "$WORK/selected/android/speech/"
+cp "$WORK/classes/android/speech/tts/"TextToSpeech*.class "$WORK/selected/android/speech/tts/"
 cp "$WORK/classes/android/hardware/biometrics/"BiometricPrompt*.class "$WORK/selected/android/hardware/biometrics/"
 cp "$WORK/classes/android/hardware/biometrics/"BiometricManager*.class "$WORK/selected/android/hardware/biometrics/"
 cp "$WORK/classes/android/hardware/camera2/"CameraManager*.class "$WORK/selected/android/hardware/camera2/"

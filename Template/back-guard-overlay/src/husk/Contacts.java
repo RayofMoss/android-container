@@ -6,7 +6,7 @@
  * empty cursor, no iOS prompt) and forward to the template
  * Contacts hub. Rows are built for Contacts / Data / Phone /
  * Email / Postal / RawContacts / Groups / PhoneLookup tables.
- * src=overlay-0e04bc77 in logs proves this dex is the loaded one.
+ * src=overlay-0a894934 in logs proves this dex is the loaded one.
  */
 package husk;
 
@@ -55,7 +55,7 @@ public final class Contacts {
         android.util.Log.i("Husk", "contacts-guest: " + what
                 + " queries=" + sQueries + " rows=" + sRows
                 + " writes=" + sWrites + " mask=" + Permissions.safeMask()
-                + " src=overlay-0e04bc77");
+                + " src=overlay-0a894934");
         try { logProof(); } catch (Throwable ignored) {}
     }
 
@@ -626,7 +626,7 @@ public final class Contacts {
         }
         default:
             android.util.Log.w("Husk", "contacts-guest: 未接表 " + table
-                    + " uri=" + uri + " src=overlay-0e04bc77");
+                    + " uri=" + uri + " src=overlay-0a894934");
             rows = new ArrayList<>();
             break;
         }

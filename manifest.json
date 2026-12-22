@@ -6,6 +6,6 @@
   "entryClass": "AndroidContainerPluginEntry",
   "id": "androidcontainer",
   "name": "安卓容器",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "updateURL": "https://api.github.com/repos/RayofMoss/android-container/releases/latest"
 }

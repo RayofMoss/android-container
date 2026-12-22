@@ -61,7 +61,7 @@ public class AudioRecord implements AudioRouting {
         try { mMicLive = husk.Permissions.micStart(mRate, mChannels) == 1; }
         catch (Throwable t) { mMicLive = false; }
         android.util.Log.i("Husk", "perm-guest: mic live=" + (mMicLive ? 1 : 0)
-                + " rate=" + mRate + " ch=" + mChannels + " src=overlay-0e04bc77");
+                + " rate=" + mRate + " ch=" + mChannels + " src=overlay-0a894934");
     }
     public void stop() {
         mRecording = RECORDSTATE_STOPPED;

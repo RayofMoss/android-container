@@ -26,7 +26,7 @@
  * into setComposingText; empty 'c' clears the region
  * (setComposingText("",1) + finish, never finish alone,
  * which would keep the pinyin). Commits replace the
- * composing region per Android semantics. src=overlay-0e04bc77
+ * composing region per Android semantics. src=overlay-0a894934
  * in the log proves this shadow class is the loaded one
  * (the string exists only in the overlay dex).
  * W49 re-cut (independent BLOCK B1): show()/restart()
@@ -99,13 +99,13 @@ public final class InputMethods {
          * B1: clear composing first, same as restart(). */
         recreate(v, true);
         if (sConn == null) {
-            android.util.Log.i("Husk", "ime-guest: show conn=0 src=overlay-0e04bc77 focused="
+            android.util.Log.i("Husk", "ime-guest: show conn=0 src=overlay-0a894934 focused="
                     + v.getClass().getName() + " recreated=" + sRecreated);
             return false;
         }
         sShown = true;
         Native.showKeyboard(true, sInfo != null ? sInfo.inputType : 1, sInfo != null ? sInfo.imeOptions : 0);
-        android.util.Log.i("Husk", "ime-guest: show conn=1 src=overlay-0e04bc77 focused="
+        android.util.Log.i("Husk", "ime-guest: show conn=1 src=overlay-0a894934 focused="
                 + v.getClass().getName()
                 + " inputType=" + (sInfo != null ? sInfo.inputType : 1)
                 + " imeOptions=" + (sInfo != null ? sInfo.imeOptions : 0)
@@ -190,7 +190,7 @@ public final class InputMethods {
                 + " commitFail=" + sCommitFail
                 + " composing=" + sComposing
                 + " commitChars=" + sCommitChars
-                + " wake=" + sWake + " src=overlay-0e04bc77"
+                + " wake=" + sWake + " src=overlay-0a894934"
                 + " conn=" + (sConn != null ? 1 : 0));
         }
     }

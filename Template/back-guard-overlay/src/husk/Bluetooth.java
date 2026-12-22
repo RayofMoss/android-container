@@ -8,7 +8,7 @@
  * app's ScanCallback / BluetoothGattCallback / broadcasts.
  * Classic Bluetooth (SPP/RFCOMM/A2DP) has no public iOS API:
  * those entry points log once and fail honestly.
- * src=overlay-0e04bc77 in logs proves this dex is the loaded one.
+ * src=overlay-0a894934 in logs proves this dex is the loaded one.
  */
 package husk;
 
@@ -118,7 +118,7 @@ public final class Bluetooth {
             if (!sClassicLogged.add(what)) return;
         }
         android.util.Log.w("Husk", "bt: " + what
-                + " 经典蓝牙 iOS 无公开 API，未接入 src=overlay-0e04bc77");
+                + " 经典蓝牙 iOS 无公开 API，未接入 src=overlay-0a894934");
     }
 
     public static BluetoothDevice device(String addr, String name) {
@@ -141,7 +141,7 @@ public final class Bluetooth {
         android.util.Log.i("Husk", "bt-guest: found=" + sFound
                 + " conn=" + sConn + " gatt=" + sGattOps
                 + " mask=" + Permissions.safeMask()
-                + " src=overlay-0e04bc77");
+                + " src=overlay-0a894934");
         try { logProof(); } catch (Throwable ignored) {}
     }
 
@@ -497,7 +497,7 @@ public final class Bluetooth {
                     sFound++;
                     android.util.Log.i("Husk", "bt-guest: found=" + sFound
                             + " addr=" + addr + " name=" + name
-                            + " rssi=" + rssi + " src=overlay-0e04bc77");
+                            + " rssi=" + rssi + " src=overlay-0a894934");
                 }
             }
             ScanRecord record = ScanRecord.parseFromBytes(adv);
@@ -560,7 +560,7 @@ public final class Bluetooth {
             if (newState == 2) {
                 synchronized (LOCK) { sConn++; }
                 android.util.Log.i("Husk", "bt-guest: conn=" + sConn
-                        + " addr=" + addr + " src=overlay-0e04bc77");
+                        + " addr=" + addr + " src=overlay-0a894934");
                 broadcast(new Intent(BluetoothDevice.ACTION_ACL_CONNECTED)
                         .putExtra(BluetoothDevice.EXTRA_DEVICE, dev));
             } else if (newState == 0) {
@@ -612,7 +612,7 @@ public final class Bluetooth {
             synchronized (LOCK) { sGattOps++; }
             android.util.Log.i("Husk", "bt-guest: services addr=" + addr
                     + " count=" + services.size() + " gatt=" + sGattOps
-                    + " src=overlay-0e04bc77");
+                    + " src=overlay-0a894934");
             if (gatt.huskCallback() != null) {
                 try {
                     gatt.huskCallback().onServicesDiscovered(gatt, status);
@@ -705,7 +705,7 @@ public final class Bluetooth {
             synchronized (LOCK) { sGattOps++; }
             android.util.Log.i("Husk", "bt-guest: notify addr=" + f[1]
                     + " status=" + f[4] + " on=" + f[5]
-                    + " gatt=" + sGattOps + " src=overlay-0e04bc77");
+                    + " gatt=" + sGattOps + " src=overlay-0a894934");
             break;
         }
         case "rssi": {

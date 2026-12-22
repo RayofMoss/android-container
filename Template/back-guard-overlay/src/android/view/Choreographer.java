@@ -90,13 +90,13 @@ public final class Choreographer {
     private static final boolean VSYNC120 = queryVsync120();
     private static final int FRAME_CAP = queryFrameCap();
     private static final long FRAME_NS = FRAME_CAP > 0 ? 1_000_000_000L / FRAME_CAP : (VSYNC120 ? 8_333_333L : 16_666_667L);
-    private static int queryFrameCap() { try { int c = huskFrameCap(); android.util.Log.i("Husk", "choreo-0e04bc77: frameCap=" + c); return c; } catch (Throwable t) { return 0; } }
+    private static int queryFrameCap() { try { int c = huskFrameCap(); android.util.Log.i("Husk", "choreo-0a894934: frameCap=" + c); return c; } catch (Throwable t) { return 0; } }
     public static int huskFrameCapValue() { return FRAME_CAP; }
     private static boolean queryVsync120() {
         boolean on = false;
         try { on = huskVsync120(); } catch (Throwable t) { on = false; }
         try {
-            android.util.Log.i("Husk", "choreo-0e04bc77: vsync120=" + (on ? 1 : 0)
+            android.util.Log.i("Husk", "choreo-0a894934: vsync120=" + (on ? 1 : 0)
                     + " frameNs=" + (on ? 8_333_333L : 16_666_667L));
         } catch (Throwable ignored) {}
         return on;
@@ -147,6 +147,7 @@ public final class Choreographer {
     private int mProofFrames;
     private long mProofIntervalNs, mProofLateNs, mProofEarlyNs;
     private long mProofLateMaxNs, mProofWorkMaxNs;
+    private long mProofTravMaxNs;
     private int mProofMiss;
     private long mProofJumped0, mProofIdleDef0;
     private final long[] mProofTypeNs = new long[5];
@@ -204,7 +205,7 @@ public final class Choreographer {
             long overdue = System.nanoTime() - mScheduledTargetNanos;
             if (overdue > 500_000_000L) {
                 android.util.Log.i("Husk", "choreo-heal: overdueMs="
-                    + (overdue / 1_000_000) + " src=overlay-0e04bc77");
+                    + (overdue / 1_000_000) + " src=overlay-0a894934");
                 mScheduled = false;
             } else return;
         }
@@ -232,20 +233,15 @@ public final class Choreographer {
          * the slip cascaded across slots. Input sampled
          * 1ms earlier is inside one 8.33ms slot; the grid
          * pin keeps period/phase exact. */
-        /* FPS round: due 2-3ms before the grid target at
-         * 120Hz (was 1-2ms). Device log: earlyMsAvg only
-         * 0.49-0.84ms against lateMsAvg 1.53-3.33ms and
-         * miss 9-39/240, so the start still loses to wake
-         * latency plus queued sync work and the slip
-         * cascades. frameTime stays pinned to the grid, so
-         * animation phase and period do not shrink and
-         * nothing over-produces into the latest-wins queue;
-         * input is sampled at most ~1ms earlier, inside one
-         * 8.33ms slot. 60Hz due is unchanged. Proof is the
-         * same choreo line: earlyMsAvg should rise and
-         * lateMsAvg/miss fall, or this round is reverted. */
+        /* Due 1-2ms before the grid target at 120Hz (W46
+         * shape, peak 108-115 on device). The 2026-12-21
+         * round moved it to 2-3ms; the next device log
+         * showed peak 114 / presented ~102 with no
+         * early/late improvement on record, so it is
+         * reverted to the proven -1ms due. frameTime stays
+         * pinned to the grid either way. */
         mHandler.postAtTime(mDoFrame,
-                target / 1_000_000L - (VSYNC120 ? 2 : 0));
+                target / 1_000_000L - (VSYNC120 ? 1 : 0));
     }
     public void postCallback(int type, Runnable r, Object token) { add(type, r, token, 0); }
     public void postCallbackDelayed(int type, Runnable r, Object token, long delayMs) { add(type, r, token, delayMs); }
@@ -312,6 +308,9 @@ public final class Choreographer {
                 else ((Runnable) cb).run();
             }
             long typeNs = System.nanoTime() - t0;
+            if (type == CALLBACK_TRAVERSAL
+                    && typeNs > mProofTravMaxNs)
+                mProofTravMaxNs = typeNs;
             frameWorkNs += typeNs;
             mProofTypeNs[type] += typeNs;
             mProofTypeCb[type] += run.size;
@@ -337,7 +336,7 @@ public final class Choreographer {
                 mProofJumped0 = q.huskJumpedCount();
                 mProofIdleDef0 = q.huskIdleDeferredCount();
             } catch (Throwable ignored) {}
-            android.util.Log.i("Husk", "choreo-0e04bc77: frames=" + n
+            android.util.Log.i("Husk", "choreo-0a894934: frames=" + n
                     + " avgIntervalMs=" + (mProofIntervalNs / 1000 / Math.max(1, n - 1) / 1000.0)
                     + " lateMsAvg=" + (mProofLateNs / 1000 / n / 1000.0)
                     + " earlyMsAvg=" + (mProofEarlyNs / 1000 / n / 1000.0)
@@ -345,6 +344,8 @@ public final class Choreographer {
                     + " animMs=" + (mProofTypeNs[1] / 1000 / n / 1000.0) + "/" + mProofTypeCb[1]
                     + " insetsMs=" + (mProofTypeNs[2] / 1000 / n / 1000.0) + "/" + mProofTypeCb[2]
                     + " travMs=" + (mProofTypeNs[3] / 1000 / n / 1000.0) + "/" + mProofTypeCb[3]
+                    + " travAvgMs=" + (mProofTypeCb[3] > 0 ? mProofTypeNs[3] / 1000 / mProofTypeCb[3] / 1000.0 : 0)
+                    + " travMaxMs=" + (mProofTravMaxNs / 1000 / 1000.0)
                     + " commitMs=" + (mProofTypeNs[4] / 1000 / n / 1000.0) + "/" + mProofTypeCb[4]
                     + " lateMaxMs=" + (mProofLateMaxNs / 1000 / 1000.0)
                     + " miss=" + mProofMiss
@@ -357,6 +358,7 @@ public final class Choreographer {
         mProofEarlyNs = 0;
         mProofLateMaxNs = 0;
         mProofWorkMaxNs = 0;
+        mProofTravMaxNs = 0;
         mProofMiss = 0;
         for (int i = 0; i < 5; i++) { mProofTypeNs[i] = 0; mProofTypeCb[i] = 0; }
     }

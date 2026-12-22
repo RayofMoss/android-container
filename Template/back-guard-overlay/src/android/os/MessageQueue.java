@@ -206,7 +206,7 @@ public final class MessageQueue {
         android.util.Log.i("Husk", "mq-diag: polls=" + sHeartbeat
             + " depth=" + depth + " barrierHead=" + (barrierHead ? 1 : 0)
             + " asyncDue=" + asyncDue + " syncDue=" + syncDue
-            + " jumped=" + mJumped + " src=overlay-0e04bc77");
+            + " jumped=" + mJumped + " src=overlay-0a894934");
     }
     Message next(boolean main) {
         for (;;) {

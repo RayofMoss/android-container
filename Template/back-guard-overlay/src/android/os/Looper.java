@@ -12,6 +12,9 @@ public final class Looper {
     final MessageQueue mQueue = new MessageQueue();
     final Thread mThread = Thread.currentThread();
     private static InputSink sInput;
+    private static int slowCount, slowWhat;
+    private static long slowSumMs, slowMaxMs, slowLastLogMs;
+    private static String slowCallback;
 
     /** Where touches and keys go: set by the driver's activity. */
     public interface InputSink { void deliver(int[] events); }
@@ -48,15 +51,35 @@ public final class Looper {
             } finally {
                 if (main) {
                     long ms = (System.nanoTime() - t0) / 1_000_000L;
-                    if (ms > 50)
-                        android.util.Log.i("Husk", "mq-slow: ms=" + ms
-                            + " what=" + m.what
-                            + " async=" + (m.isAsynchronous() ? 1 : 0)
-                            + " target=" + (m.target == null ? "null"
-                                : m.target.getClass().getName())
-                            + " callback=" + (m.callback == null ? "null"
-                                : m.callback.getClass().getName())
-                            + " src=overlay-0e04bc77");
+                    if (ms > 50) {
+                        /* Aggregate: logging every slow frame
+                         * writes to the boot log on the main
+                         * thread inside the frame it measures.
+                         * One summary line per second max. */
+                        slowCount++;
+                        slowSumMs += ms;
+                        if (ms > slowMaxMs) {
+                            slowMaxMs = ms;
+                            slowWhat = m.what;
+                            slowCallback = m.callback == null
+                                ? "null"
+                                : m.callback.getClass().getName();
+                        }
+                        long nowMs = System.nanoTime() / 1_000_000L;
+                        if (nowMs - slowLastLogMs >= 1000) {
+                            slowLastLogMs = nowMs;
+                            android.util.Log.i("Husk",
+                                "mq-slow: count=" + slowCount
+                                + " maxMs=" + slowMaxMs
+                                + " avgMs=" + (slowSumMs
+                                    / Math.max(1, slowCount))
+                                + " what=" + slowWhat
+                                + " callback=" + slowCallback
+                                + " src=overlay-0a894934");
+                            slowCount = 0; slowSumMs = 0;
+                            slowMaxMs = 0;
+                        }
+                    }
                 }
                 m.recycle(); /* W42: back to the Message pool */
             }

@@ -1,5 +1,5 @@
 #!/bin/bash
-# assemble-framework.sh — 安卓容器插件 1.0.0
+# assemble-framework.sh — 安卓容器插件 1.0.1
 # 步骤：装 SDK（缺失时）→ swift build → 组装 AndroidContainerPlugin.framework。
 # 只产 framework，不打包 zip（打包见 package.sh）。
 set -euo pipefail
@@ -9,7 +9,7 @@ SWIFT_BIN="${SWIFT_BIN:-$(dirname "$(command -v swiftc)")}"
 XTOOL="${XTOOL:-xtool}"
 SDK_SRC="${SDK_SRC:-./darwin.xtoolsdk}"
 PRODUCT="AndroidContainerPlugin"
-VERSION="1.0.0"
+VERSION="1.0.1"
 
 export PATH="$SWIFT_BIN:$PATH"
 

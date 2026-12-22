@@ -1,5 +1,5 @@
 #!/bin/bash
-# assemble-template.sh — 安卓容器插件 1.0.0
+# assemble-template.sh — 安卓容器插件 1.0.1
 # 步骤：装 SDK（缺失时）→ swift build ContainerTemplate → 组装 Template.app。
 # Template.app 放在工程根目录；打包时 package.sh 再把它放进 framework 内。
 # java-runtime 是二进制运行环境资产（SPEC §1）：先按 SHA256SUMS.txt 全量校验，
@@ -11,7 +11,7 @@ SWIFT_BIN="${SWIFT_BIN:-$(dirname "$(command -v swiftc)")}"
 XTOOL="${XTOOL:-xtool}"
 SDK_SRC="${SDK_SRC:-./darwin.xtoolsdk}"
 PRODUCT="ContainerTemplate"
-VERSION="1.0.0"
+VERSION="1.0.1"
 
 export PATH="$SWIFT_BIN:$PATH"
 
@@ -113,9 +113,9 @@ fi
 chmod +x "$APP/$PRODUCT"
 
 if [ "$VARIANT" = "clean" ]; then
-    TEMPLATE_STAMP="android-container-1.0.0-0e04bc77-clean"
+    TEMPLATE_STAMP="android-container-1.0.1-52259de0-clean"
 else
-    TEMPLATE_STAMP="android-container-1.0.0-0e04bc77"
+    TEMPLATE_STAMP="android-container-1.0.1-52259de0"
 fi
 # 占位 Info.plist：安装时 ApkInstaller 按 APK 重写包名、名、版本。
 cat > "$APP/Info.plist" <<EOF
@@ -233,7 +233,7 @@ BIN_MTIME=$(stat -c '%y' "$APP/$PRODUCT")
 cat > "$ROOT/template-build-info.json" <<EOF
 {
   "product": "$PRODUCT",
-  "version": "$VERSION-0e04bc77",
+  "version": "$VERSION-0a894934",
   "binary_size": $BIN_SIZE,
   "binary_sha256": "$BIN_SHA",
   "binary_mtime": "$BIN_MTIME",

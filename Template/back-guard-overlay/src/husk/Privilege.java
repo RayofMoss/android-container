@@ -4,7 +4,7 @@
  * and read through the native flags; both default off, in
  * which case Shizuku service is absent and su does not exist
  * (w56 behaviour). Everything is container-sandbox only.
- * Proof line src=overlay-0e04bc77.
+ * Proof line src=overlay-0a894934.
  */
 package husk;
 
@@ -62,7 +62,7 @@ public final class Privilege {
                 "privilege-guest: shizuku=" + (shizukuOn() ? 1 : 0)
                 + " root=" + (rootOn() ? 1 : 0)
                 + " sm=" + sm + " shizukuPing=" + ping
-                + " src=overlay-0e04bc77");
+                + " src=overlay-0a894934");
         try { logProof(); } catch (Throwable ignored) {}
     }
 

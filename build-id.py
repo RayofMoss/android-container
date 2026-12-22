@@ -2,7 +2,7 @@
 """Content-hash build identifier (no w-version anywhere).
 
 The 8-hex id is embedded as the log `src=` token and in the
-template stamp `android-container-1.0.0-<id>` (+ `-clean`).
+template stamp `android-container-1.0.1-<id>` (+ `-clean`).
 Template update detection compares that stamp, so any source
 change produces a new id and installed apps update in place;
 an old stamp (any previous format) simply compares unequal
@@ -12,7 +12,7 @@ Hash inputs: plugin/template/engine/overlay sources, the zh
 store table and java-runtime/SHA256SUMS.txt. Self-references
 are normalised out before hashing so embedding the id does
 not change it: `src=<id>`, `src=overlay-<id>`, subsystem tags
-`<name>-<id>:`, version/stamp strings `1.0.0-<id>`, the
+`<name>-<id>:`, version/stamp strings `1.0.1-<id>`, the
 runtime pack hash/size constants (the pack contains the
 overlay dex, which contains the id) and the back-guard line
 of SHA256SUMS.txt (same reason). Legacy `wNN` forms of the
@@ -41,7 +41,7 @@ NORMALISE = [
     (re.compile(r"src=" + ID), "src=@"),
     (re.compile(r"\b(gpu-skia|present|choreo|display)-"
                 + ID + r":"), r"\1-@:"),
-    (re.compile(r"(?:4\.0\.0-w[0-9]+|1\.0\.0-[0-9a-f]{8})"),
+    (re.compile(r"(?:4\.0\.0-w[0-9]+|1\.0\.[0-9]+-[0-9a-f]{8})"),
      "@ver"),
     # PluginVersion.buildID literal (update-check identity).
     (re.compile(r'(buildID = ")[0-9a-f]{8}"'), r"\1@\""),
@@ -66,10 +66,17 @@ def normalised(text):
     return text
 
 
-def build_id(root=ROOT):
+TEMPLATE_DIRS = [
+    "Sources/HuskEngine",
+    "Template/Sources",
+    "Template/back-guard-overlay/src",
+]
+
+
+def build_id(root=ROOT, dirs=None):
     h = hashlib.sha256()
     paths = []
-    for d in DIRS:
+    for d in (dirs or DIRS):
         for dp, _dn, fn in os.walk(os.path.join(root, d)):
             for f in fn:
                 paths.append(os.path.relpath(
@@ -86,6 +93,19 @@ def build_id(root=ROOT):
     return h.hexdigest()[:8]
 
 
+def template_id(root=ROOT):
+    """Stamp id for template/runtime/geek pack only.
+
+    Plugin-only changes keep the same template stamp, so
+    installed apps are not template-updated and the geek
+    pack stays byte-identical: a body-only update stays
+    body-only (incremental update)."""
+    return build_id(root, TEMPLATE_DIRS)
+
+
 if __name__ == "__main__":
-    print(build_id())
+    if "--template" in sys.argv:
+        print(template_id())
+    else:
+        print(build_id())
     sys.exit(0)

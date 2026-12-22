@@ -4,7 +4,7 @@
  * Shadows call here; natives forward JSON ops to the template
  * iOS implementations. Event poll thread delivers speech /
  * notification-action / GATT-server / clipboard events.
- * src=overlay-0e04bc77 in logs proves this dex is loaded.
+ * src=overlay-0a894934 in logs proves this dex is loaded.
  */
 package husk;
 
@@ -61,7 +61,7 @@ public final class Full {
             + " share=" + sShare + " doc=" + sDoc
             + " clip=" + sClip + " notifAct=" + sNotifAct
             + " btSrv=" + sBtSrv + " status=" + sStatus
-            + " mask=" + Permissions.safeMask() + " src=overlay-0e04bc77");
+            + " mask=" + Permissions.safeMask() + " src=overlay-0a894934");
         try { logProof(); } catch (Throwable ignored) {}
         try { op("proof"); } catch (Throwable ignored) {}
     }
@@ -485,6 +485,39 @@ public final class Full {
     public static void speechStop() { op("speechStop"); }
     public static void speechCancel() { op("speechCancel"); }
 
+    // ================= text to speech =================
+    public interface TtsCallback {
+        void onDone(String utteranceId, boolean error);
+    }
+    private static TtsCallback sTtsCb;
+    private static long sTtsSpeak, sTtsDone;
+    public static boolean ttsSpeak(String text, String utteranceId,
+                                   boolean flush, float rate,
+                                   float pitch, String lang,
+                                   TtsCallback cb) {
+        sTtsCb = cb;
+        ensureEventThread();
+        try {
+            JSONObject r = op("ttsSpeak", new JSONObject()
+                .put("text", text == null ? "" : text)
+                .put("utteranceId",
+                     utteranceId == null ? "" : utteranceId)
+                .put("flush", flush)
+                .put("rate", rate)
+                .put("pitch", pitch)
+                .put("lang", lang == null ? "" : lang));
+            boolean ok = r.optInt("ok") == 1;
+            if (ok) sTtsSpeak++;
+            android.util.Log.i("Husk",
+                "tts: speak count=" + sTtsSpeak
+                + " done=" + sTtsDone
+                + " result=" + (ok ? "ok" : "error")
+                + " src=overlay-0a894934");
+            return ok;
+        } catch (Throwable t) { return false; }
+    }
+    public static void ttsStop() { op("ttsStop"); }
+
     // ================= camera preview / record =================
     private static volatile boolean sCamRunning;
     private static Thread sCamThread;
@@ -774,6 +807,16 @@ public final class Full {
             sSpeech++;
             proof("speech event=" + event);
             cb.onEvent(event, b, e.optInt("error", 0));
+        } else if ("tts".equals(type)) {
+            sTtsDone++;
+            android.util.Log.i("Husk",
+                "tts: done count=" + sTtsDone
+                + " speak=" + sTtsSpeak
+                + " src=overlay-0a894934");
+            TtsCallback cb = sTtsCb;
+            if (cb != null) cb.onDone(
+                e.optString("utteranceId", ""),
+                e.optInt("error", 0) != 0);
         } else if ("notifAction".equals(type)) {
             String ident = e.optString("ident", "");
             String action = e.optString("action", "");

@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""verify-1.0.0.py — Gnoix-form modifier + template dedup + cpu + clean split + backup/files 1.0.0 builder self-check
-(not independent). External version frozen 1.0.0, internal
-template stamp 1.0.0-0e04bc77. 21 features + Komi store + add-link.
+"""verify-1.0.1.py — Gnoix-form modifier + template dedup + cpu + clean split + backup/files 1.0.1 builder self-check
+(not independent). External version frozen 1.0.1, internal
+template stamp 1.0.1-52259de0. 21 features + Komi store + add-link.
 """
 import hashlib, importlib.util, json, lzma, os, plistlib, re, shutil
 import struct, subprocess, sys, tempfile, zipfile
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 PKG = os.path.join(
-    ROOT, "AndroidContainerPlugin-1.0.0.gnoixplugin")
+    ROOT, "AndroidContainerPlugin-1.0.1.gnoixplugin")
 RUNTIME_PACK = os.path.join(
-    ROOT, "AndroidContainerRunPack-1.0.0.acpack")
+    ROOT, "AndroidContainerRunPack-1.0.1.acpack")
 RUNTIME_ZIP = os.path.join(
-    ROOT, "AndroidContainerRunPack-1.0.0.zip")
+    ROOT, "AndroidContainerRunPack-1.0.1.zip")
 GEEK_PACK = os.path.join(
-    ROOT, "AndroidContainerGeek-1.0.0.acpack")
+    ROOT, "AndroidContainerGeek-1.0.1.acpack")
 GEEK_ZIP = os.path.join(
-    ROOT, "AndroidContainerGeek-1.0.0.zip")
+    ROOT, "AndroidContainerGeek-1.0.1.zip")
 OLD = {
     "AndroidContainerPlugin-1.0.0-prev-5f158e78.gnoixplugin":
         "5f158e781a811d555b628f1fe7f3ee457f7c39dfd8d5d7cad0b15dbfd27c6c8f",
@@ -217,44 +217,45 @@ def main():
         mlen = int.from_bytes(raw[8:12], "big")
         tpl_bin = lzma.decompress(raw[12 + mlen:],
                                   format=lzma.FORMAT_XZ)
-    check("02 structure: single body, no runtime/assets",
+    check("02 structure: merged body with runtime",
           "manifest.json" in blobs
           and plugin_bin and body_tpl_bin
-          and not any("/java-runtime/" in n for n in blobs)
-          and not any("libANGLE" in n for n in blobs)
-          and len(blobs) < 30, f"{len(blobs)} files")
+          and any("/java-runtime/back-guard-overlay.dex"
+                  in n for n in blobs)
+          and any("libANGLE" in n for n in blobs),
+          f"{len(blobs)} files")
     check("03 no PluginKit/cert material",
           not any("GnoixPluginKit" in n
                   or n.lower().endswith((".p12", ".key"))
                   or "cert.p12" in n or "pass.txt" in n for n in blobs))
     manifest = json.loads(blobs["manifest.json"])
-    check("04 manifest 1.0.0 安卓容器 id, no W",
-          manifest.get("version") == "1.0.0"
+    check("04 manifest 1.0.1 安卓容器 id, no W",
+          manifest.get("version") == "1.0.1"
           and manifest.get("name") == "安卓容器"
           and manifest.get("id") == "androidcontainer"
           and not re.search(r"[Ww]\d", json.dumps(manifest)))
     tpl_info = plistlib.loads(blobs[tpl + "Info.plist"])
     fw_info = plistlib.loads(
         blobs["AndroidContainerPlugin.framework/Info.plist"])
-    check("05 hash stamp internal only, versions 1.0.0, no W in UI fields",
-          tpl_info.get("HuskBuildCommit") == "android-container-1.0.0-0e04bc77-clean"
-          and tpl_info.get("CFBundleVersion") == "1.0.0"
-          and tpl_info.get("CFBundleShortVersionString") == "1.0.0"
-          and fw_info.get("CFBundleVersion") == "1.0.0"
-          and fw_info.get("CFBundleShortVersionString") == "1.0.0"
+    check("05 hash stamp internal only, versions 1.0.1, no W in UI fields",
+          tpl_info.get("HuskBuildCommit") == "android-container-1.0.1-52259de0-clean"
+          and tpl_info.get("CFBundleVersion") == "1.0.1"
+          and tpl_info.get("CFBundleShortVersionString") == "1.0.1"
+          and fw_info.get("CFBundleVersion") == "1.0.1"
+          and fw_info.get("CFBundleShortVersionString") == "1.0.1"
           and fw_info.get("GnoixPluginName") == "安卓容器"
           and not re.search(r"[Ww]\d",
                             fw_info.get("GnoixPluginDescription", ""))
           and not re.search(r"[Ww]\d",
                             tpl_info.get("CFBundleDisplayName", "")))
     check("06 binary hash stamp, no old stamp",
-          b"1.0.0-0e04bc77" in plugin_bin and b"1.0.0-0e04bc77" in tpl_bin
+          b"1.0.1-52259de0" in plugin_bin and b"1.0.1-52259de0" in tpl_bin
           and b"4.0.0-w67" not in plugin_bin
           and b"4.0.0-w67" not in tpl_bin
           and b"src=w67" not in tpl_bin
           and b"4.0.0-w65" not in plugin_bin
           and b"4.0.0-w65" not in tpl_bin
-          and b"src=0e04bc77" in tpl_bin
+          and b"src=0a894934" in tpl_bin
           and b"full: calRows=%d" in tpl_bin)
     check("07 Mach-O arm64", all(
         b[:4] == b"\xcf\xfa\xed\xfe"
@@ -303,7 +304,7 @@ def main():
                "AVCaptureMovieFileOutput", "UIDocumentPicker",
                "UIActivityViewController", "UIPasteboard",
                "UNTextInputNotificationAction", "CBPeripheralManager",
-               "NWBrowser", "calRows=%d", "src=0e04bc77")))
+               "NWBrowser", "calRows=%d", "src=0a894934")))
     check("14 template full bridge (stripped binary, proof strings)",
           b"full: calRows=%d" in tpl_bin
           and b"calendarBit=%d" in tpl_bin
@@ -425,10 +426,16 @@ def main():
               "assemble-template.sh", "package.sh",
               "build-back-guard-overlay.sh"]]
     newest = max(os.path.getmtime(s) for s in srcs)
+    # Template binary excludes plugin-only sources (pack
+    # hash constants sync after template build, before
+    # framework build); check it against its own inputs.
+    tpl_srcs = [s for s in srcs
+                if "AndroidContainerPlugin" not in s]
+    tpl_newest = max(os.path.getmtime(s) for s in tpl_srcs)
     check("23 binaries newer than latest source",
-          os.path.getmtime(tpl_path) >= newest
+          os.path.getmtime(tpl_path) >= tpl_newest
           and os.path.getmtime(plg_path) >= newest,
-          f"src={newest:.0f}")
+          f"src={newest:.0f} tpl_src={tpl_newest:.0f}")
     # Store + add-link.
     store = read("Sources/AndroidContainerPlugin/Store.swift")
     storev = read("Sources/AndroidContainerPlugin/StoreView.swift")
@@ -521,7 +528,7 @@ def main():
           all(x in apprunner for x in
               ("shouldIgnoreFinish", "backActiveOrGrace",
                "bringHome", "relaunchHome", "moveTaskToBack",
-               "level=", "src=overlay-0e04bc77"))
+               "level=", "src=overlay-0a894934"))
           and "shouldIgnoreFinish(this)" in activity
           and "AppRunner.moveTaskToBack(this)" in activity
           and b"shouldIgnoreFinish" in dex
@@ -721,7 +728,7 @@ def main():
         "rb").read()
     check("60 privilege proof strings in overlay dex",
           b"privilege-guest:" in dex57
-          and b"src=overlay-0e04bc77" in dex57
+          and b"src=overlay-0a894934" in dex57
           and b"moe.shizuku.server.IShizukuService" in dex57)
 
     # w71: home grid/card/icon shrink, manage/store density.
@@ -772,7 +779,7 @@ def main():
     meta58 = read("Sources/AndroidContainerPlugin/ApkMetadata.swift")
     check("66 targetSdk/dex/no-arm64 warnings bilingual",
           "targetSdkVersion" in meta58
-          and "targetSdk > 34" in parser58
+          and "targetSdk > 37" in parser58
           and "targetSdk < 23" in parser58
           and "dexCount == 0" in parser58
           and "没有 arm64 原生库" in parser58
@@ -1020,7 +1027,7 @@ def main():
     check("91 AOT install proof lines + file + guards named",
           all(x in aot_c for x in
               ("AOT·%s %s", "AOT证明 尝试=%d", "aot-proof.txt",
-               "守卫=超96MB仍转换", "g_proof_shown >= 16",
+               "守卫=超96MB仍转换", "shown >= 16",
                "转换=过 签名=过", "转换=沿用 签名=沿用"))
           and "engine: kind=" in inst58
           and "shim: table=459" in inst58)
@@ -1047,8 +1054,8 @@ def main():
           and "此引擎不支持（Mono/Xamarin）" in tapp
           and "apkcontainer_engine_shim_proof()" in tpl_swift)
     check("95 no-credential degradation, cert never in package",
-          "AOT凭证=无 降级=提示不装" in inst58
-          and "宿主里没有证书" in inst58
+          "cert: result=missing" in inst58
+          and "导入你自己的证书" in inst58
           and not any(n.lower().endswith((".p12", ".key"))
                       for n in blobs))
     check("96 shim/AOT symbols + strings in template binary",
@@ -1121,19 +1128,19 @@ def main():
     visible = [ln for ln in ui_src.splitlines()
                if re.search(r"Text\(|Label\(|Button\(|notice =|"
                             r"loadError =", ln)
-               and re.search(r"0e04bc77|[Ww][0-9]{2}|4\.0\.0|templateVersion|"
+               and re.search(r"0a894934|[Ww][0-9]{2}|4\.0\.0|templateVersion|"
                              r"暂存模板戳", ln)]
     check("102 no internal stamp in visible UI strings",
           not visible
           and 'Text("安卓容器")' in tapp
-          and "安卓容器 1.0.0" not in tapp
+          and "安卓容器 1.0.1" not in tapp
           and "模板不对，请重新导入" in ui_src
           and "暂存模板戳不对" not in ui_src,
           f"visible={visible[:2]}")
-    check("103 stamp only in log/plist, external 1.0.0 kept",
-          b"1.0.0-0e04bc77" in tpl_bin and b"template: " in tpl_bin
+    check("103 stamp only in log/plist, external 1.0.1 kept",
+          b"1.0.1-52259de0" in tpl_bin and b"template: " in tpl_bin
           and "安卓容器".encode() in tpl_bin
-          and manifest.get("version") == "1.0.0")
+          and manifest.get("version") == "1.0.1")
     check("104 store two-level kept: komi sections + "
           "custom sources only",
           '("all", T("全部")' in store63
@@ -1189,7 +1196,9 @@ def main():
           and "常用" not in home63
           and '"社交": "Social"' not in dict57
           and '"影音": "Media"' not in dict57
-          and '"常用": "Common"' not in dict57
+          # 常用 is now the geek-tools hub section name,
+          # not a preset home category (home63 check
+          # above still bans it from the home view).
           and "category: create" in read(
               "Sources/AndroidContainerPlugin/HomeCategories.swift")
           and "category: assign" in read(
@@ -1197,8 +1206,7 @@ def main():
           and "categories.json" in read(
               "Sources/AndroidContainerPlugin/HomeCategories.swift")
           and "社交".encode() not in plugin_bin
-          and "影音".encode() not in plugin_bin
-          and "常用".encode() not in plugin_bin)
+          and "影音".encode() not in plugin_bin)
 
     # --- w71 geek seven + adblock + dual package + slim ---
     adb_src = read("Sources/AndroidContainerPlugin/AdbView.swift")
@@ -1338,12 +1346,12 @@ def main():
                   for w in geek_words)
               and b"mod: scanHits=" not in body_tpl_bin
               and b"time: mode=" not in body_tpl_bin
-              and b"1.0.0-0e04bc77-clean" in body_tpl_bin
+              and b"1.0.1-52259de0-clean" in body_tpl_bin
               and b"mod: scanHits=" in tpl_bin
               and b"adblock: blocked=" in body_tpl_bin)
-        check("119 slim: body small, acpack < zip fallback, "
+        check("119 merged body, acpack < zip fallback, "
               "zip integrity",
-              os.path.getsize(PKG) < 6_000_000
+              os.path.getsize(PKG) > 60_000_000
               and os.path.getsize(RUNTIME_PACK)
                   < os.path.getsize(RUNTIME_ZIP) * 0.85
               and os.path.getsize(GEEK_PACK)
@@ -1529,7 +1537,7 @@ def main():
         dvm_c = read("Sources/HuskEngine/husk-tl-dvm.c")
         check("131 far alias does not refuse AOT dylibs, "
               "JIT fallback refused only",
-              "only AOT dylibs load src=0e04bc77" in ld_c
+              "only AOT dylibs load src=0a894934" in ld_c
               and "no AOT dylib and the JIT alias is too far"
                   in ld_c
               and "too far for adrp\", d >> 20); free(file); "
@@ -1538,7 +1546,7 @@ def main():
               and b"only AOT dylibs load" in ctpl)
         check("132 libcore proof line natives/systemInit both "
               "templates",
-              "libcore: natives=%d/3 systemInit=%s src=0e04bc77"
+              "libcore: natives=%d/3 systemInit=%s src=0a894934"
                   in dvm_c
               and b"libcore: natives=%d/3 systemInit=%s"
                   in tpl_bin
@@ -1690,7 +1698,7 @@ def main():
         runtime70 = read("Sources/AndroidContainerPlugin/"
                          "RuntimePack.swift")
         pack_path = os.path.join(
-            ROOT, "AndroidContainerRunPack-1.0.0.zip")
+            ROOT, "AndroidContainerRunPack-1.0.1.zip")
         pack_ok = os.path.isfile(pack_path)
         pack_sha = sha_file(pack_path) if pack_ok else ""
         check("143 clean split runtime pack hash/resume/"
@@ -1709,7 +1717,7 @@ def main():
               and "https://" not in runtime70.split(
                   "downloadURLText")[0].split(
                   "expectedSHA256")[1]
-              and b"AndroidContainerRunPack-1.0.0.acpack"
+              and b"AndroidContainerRunPack-1.0.1.acpack"
                   in cplugin)
         backup70 = read("Sources/AndroidContainerPlugin/"
                         "ContainerBackup.swift")
@@ -1858,7 +1866,13 @@ def main():
             rb"src=(overlay-)?w[0-9]|4\.0\.0-w[0-9]|"
             rb"(?<![A-Za-z0-9])[Ww][0-9]{2}(?![0-9])|"
             rb"-[Ww][0-9]{2}(?![0-9])")
-        return [x.decode()[:90] for x in strs if pat.search(x)]
+        # Bare Wnn in a 4-char run is random code bytes
+        # (w98p in .text), not a stamp; real stamp strings
+        # are log lines. src=/4.0.0-w forms always count.
+        return [x.decode()[:90] for x in strs
+                if pat.search(x)
+                and (len(x) >= 8 or b"src=" in x
+                     or b"4.0.0-w" in x)]
     w_all = w_hits(plugin_bin) + w_hits(tpl_bin)
     cplugin_b = plugin_bin
     ctpl_b = body_tpl_bin
@@ -1875,7 +1889,7 @@ def main():
     check("153 no w-version in binaries/resources, "
           "build-id recompute, old stamp migrates",
           not w_all
-          and bid.stdout.strip() == "0e04bc77"
+          and bid.stdout.strip() == "0a894934"
           and "stampIsCurrent" in upd_src2
           and "stamp == ApkInstaller.currentTemplateStamp"
               in upd_src2
@@ -1900,7 +1914,7 @@ def main():
     choreo = read("Template/back-guard-overlay/src/android/"
                   "view/Choreographer.java")
     check("155 fps: picFast/clip merge, covers proof, "
-          "window diag, choreo due-2, switches kept",
+          "window diag, choreo due-1, switches kept",
           "g_pic_fast" in bridge
           and "g_clip_skip" in bridge
           and "rec_covers_possible" in bridge
@@ -1911,7 +1925,7 @@ def main():
           and b"picFast=" in tpl_bin
           and b"flushWinMs=" in tpl_bin
           and b"picFast=" in ctpl_b
-          and "VSYNC120 ? 2 : 0" in choreo
+          and "VSYNC120 ? 1 : 0" in choreo
           and "tl_vsync120_enabled" in eng72
           and "swapInterval" in eng72)
     # --- update check + GitHub source + run-pack rename ---
@@ -1928,7 +1942,7 @@ def main():
     gh_api = ("https://api.github.com/repos/RayofMoss/"
               "android-container/releases/latest")
     gh_rel = ("https://github.com/RayofMoss/android-container"
-              "/releases/download/v1.0.0/")
+              "/releases/download/v1.0.1/")
     plugin_src_all = ""
     for dp, _dn, fns in os.walk(os.path.join(
             ROOT, "Sources/AndroidContainerPlugin")):
@@ -1940,7 +1954,7 @@ def main():
           manifest.get("updateURL") == gh_api
           and "api.github.com/repos/RayofMoss/" in upd_src
           and "android-container/releases/latest" in upd_src
-          and "releases/download/v1.0.0/" in upd_src
+          and "releases/download/v1.0.1/" in upd_src
           and "UpdateCheckSection()" in settings72
           and "检查更新" in upd_src
           and "已是最新" in upd_src
@@ -1952,14 +1966,14 @@ def main():
           and "digest-mismatch" in upd_src
           and "updateSource" in ps_src
           and "settings.json" in ps_src
-          and 'buildID = "0e04bc77"' in pv_src
+          and 'buildID = "0a894934"' in pv_src
           and "defaultRuntimeURL" in rp_src
           and "defaultGeekURL" in ep_src
-          and "AndroidContainerRunPack-1.0.0.acpack" in rp_src
+          and "AndroidContainerRunPack-1.0.1.acpack" in rp_src
           and b"update-check:" in plugin_bin
           and "未配置更新源，先填源".encode() in plugin_bin
           and gh_api.encode() in plugin_bin
-          and b"AndroidContainerRunPack-1.0.0.acpack"
+          and b"AndroidContainerRunPack-1.0.1.acpack"
               in plugin_bin)
     check("157 run-pack rename: no user-visible old name",
           "运行时" not in plugin_src_all.replace(
@@ -1994,6 +2008,410 @@ def main():
           and b"libload:" in tpl_bin
           and "guide:".encode() in plugin_bin
           and "已装应用和数据保留".encode() in plugin_bin)
+    # --- icon adaptive/vector + repair, frozen activity
+    # window, pack update detection/download acceptance ---
+    icon_meta = read("Sources/AndroidContainerPlugin/"
+                     "ApkMetadata.swift")
+    icon_ext = read("Sources/AndroidContainerPlugin/"
+                    "IconExtract.swift")
+    icon_rep = read("Sources/AndroidContainerPlugin/"
+                    "IconRepair.swift")
+    parser_src = read("Sources/AndroidContainerPlugin/"
+                      "ApkParser.swift")
+    icon_test = subprocess.run(
+        ["python3", os.path.join(
+            ROOT, "test-icon-metadata.py")],
+        capture_output=True, text=True)
+    check("159 icon adaptive/vector/webp + installed repair",
+          "iconEntries" in icon_meta
+          and "vectorDrawable" in icon_meta
+          and "adaptiveLayers" in icon_meta
+          and "monochrome" in icon_meta
+          and "drawableRefs" in icon_meta
+          and "shapeColor" in icon_meta
+          and "IconExtract.resolve" in parser_src
+          and "zipIconCandidates" in parser_src
+          and ".webp" in icon_ext
+          and "PathData.parse" in icon_ext
+          and "composite" in icon_ext
+          and "repairAll" in icon_rep
+          and "IconRepair.repairAll" in home_src
+          and "icon-repair:" in icon_rep
+          and "isValidIcon" in upd_src2
+          and icon_test.returncode == 0
+          and "PASS icon-metadata" in icon_test.stdout
+          and b"icon-repair:" in plugin_bin
+          and "apkcontainer icon:".encode() in plugin_bin,
+          (icon_test.stdout.strip().splitlines()
+           or [""])[-1])
+    gfx_src = read("Sources/HuskEngine/"
+                   "husk-tl-dvm-graphics.c")
+    check("160 frozen-varied activity window, no static "
+          "churn latch; freeze home needs 6s stopped",
+          "frozen_act_on" in gfx_src
+          and "frozen_act_present" in gfx_src
+          and "SK.presents - SK.frozen_act_present >= 150"
+              in gfx_src
+          and "SK.presents - SK.diag_hash_present >= 150"
+              not in gfx_src
+          and "actPresent=%llu" in gfx_src
+          and b"actPresent=" in tpl_bin
+          and b"actPresent=" in ctpl_b
+          and "(swapsAgo(6) ?? 1) == 0" in tev72)
+    check("161 pack update detection + download acceptance",
+          "installedSHA256" in rp_src
+          and "installedSHA256" in ep_src
+          and "acceptUpdate" in rp_src
+          and "acceptUpdate" in ep_src
+          and "acceptsDigest" in rp_src
+          and "acceptsDigest" in ep_src
+          and "RuntimePack.installedSHA256" in upd_src
+          and "GeekPack.installedSHA256" in upd_src
+          and "下载新版运行包" in upd_src
+          and "下载新版极客包" in upd_src
+          and "forceUpdate: true" in upd_src
+          and "start(forceUpdate: Bool = false)" in rp_src
+          and "随新版本体" not in upd_src
+          and "下载新版运行包".encode() in plugin_bin
+          and "下载新版极客包".encode() in plugin_bin)
+    aot_src = read("Sources/HuskEngine/husk-tl-aot.c")
+    inst_src = read("Sources/AndroidContainerPlugin/"
+                    "ApkInstaller.swift")
+    jit_src = read("Sources/AndroidContainerPlugin/"
+                   "DirectJITService.swift")
+    verdict_src = read("Template/Sources/ContainerTemplate/"
+                       "TemplateJITVerdict.swift")
+    apprunner_src = read("Template/back-guard-overlay/src/"
+                         "husk/AppRunner.java")
+    choreo_src = read("Template/back-guard-overlay/src/"
+                      "android/view/Choreographer.java")
+    check("162 AOT cache reuse + parallel + install progress",
+          "husk_aot_prepare2" in aot_src
+          and "cache_entry_valid" in aot_src
+          and "AOT_INFLIGHT_BUDGET" in aot_src
+          and "缓存命中=" in aot_src
+          and "AOTCache" in inst_src
+          and "certTag" in inst_src
+          and "install: pkg=" in inst_src
+          and "progress=100" in inst_src
+          and "AOT \\(done)/\\(total) " in inst_src
+          and b"install:" in plugin_bin
+          and "缓存命中=".encode() in plugin_bin)
+    check("163 no-loopback AOT launch, JIT failure no popup",
+          "probeLoopback" in jit_src
+          and "宿主桥 8 秒未回调" in jit_src
+          and "宿主桥 15 秒未回调" not in jit_src
+          and "loopback=%@ jit=%@" in home_src
+          and "jit 失败走 AOT（不挡启动）" in home_src
+          and "waitTimeoutSeconds = 4" in verdict_src
+          and "loopback=\\(loopback == nil" in verdict_src
+          and "loopback=%@ jit=%@".encode() in plugin_bin)
+    check("164 first-frame watchdog before launch + stage",
+          "first-frame: result=ok" in apprunner_src
+          and "first-frame: result=none" in apprunner_src
+          and apprunner_src.index("startFreezeWatchdog();")
+              < apprunner_src.index("sHomeActivity = launch(")
+          and "activity-onCreate" in read(
+              "Template/back-guard-overlay/src/android/app/"
+              "Activity.java"))
+    check("165 choreographer due reverted to -1ms at 120Hz",
+          "target / 1_000_000L - (VSYNC120 ? 1 : 0)"
+              in choreo_src
+          and "VSYNC120 ? 2" not in choreo_src)
+    fw_src = read("Sources/HuskEngine/husk-tl-framework.c")
+    hle_src = read("Sources/HuskEngine/husk-tl-jni-hle.c")
+    check("166 API 37 level + settings + progress bars",
+          "out->i = 37" in fw_src
+          and "CINNAMON_BUN" in fw_src
+          and '"SDK_INT", "I", v' in hle_src
+          and "v.i = 37" in hle_src
+          and "安卓 17 · API 37" in read(
+              "Sources/AndroidContainerPlugin/SettingsView.swift")
+          and "launchProgress" in home_src
+          and "ProgressView(value: launchProgress)" in home_src
+          and "正在打开" in read(
+              "Template/Sources/ContainerTemplate/"
+              "ContainerTemplateApp.swift")
+          and "安卓 17 · API 37".encode() in plugin_bin)
+    ndk_src = read("Sources/HuskEngine/husk-tl-bionic-ndk.c")
+    io_src = read("Sources/HuskEngine/husk-tl-bionic-io.c")
+    pthread_src = read("Sources/HuskEngine/"
+                       "husk-tl-bionic-pthread.c")
+    check("167 Kazumi media shims clone/ppoll/vk/AMedia safe",
+          all(n in ndk_src for n in (
+              "AMediaFormat_toString", "AMediaFormat_getBuffer",
+              "AMediaCodec_releaseOutputBufferAtTime",
+              "AMediaCodec_createEncoderByType",
+              "AMediaCodec_createCodecByName",
+              "vkGetInstanceProcAddr",
+              "vkEnumeratePhysicalDevices",
+              "vkGetPhysicalDeviceQueueFamilyProperties2",
+              "vkGetPhysicalDeviceProperties2",
+              "vkCreateAndroidSurfaceKHR"))
+          and "VK_ERR_INIT (-3)" in ndk_src
+          and "media-shim: name=%s count=%d" in ndk_src
+          and 'TL_WRAP("ppoll", b_ppoll)' in io_src
+          and "media-shim: name=ppoll count=%d" in io_src
+          and 'TL_WRAP("clone", b_clone)' in pthread_src
+          and "result=thread tid=%d" in pthread_src
+          and "result=enosys" in pthread_src
+          and b"media-shim:" in tpl_bin
+          and b"vkGetInstanceProcAddr" in tpl_bin
+          and b"AMediaFormat_toString" in tpl_bin)
+    ld_src = read("Sources/HuskEngine/husk-tl-ld.c")
+    java_src = read("Sources/HuskEngine/apkcontainer_java.c")
+    check("168 crash guard + guarded JNI_OnLoad + boot stages",
+          "tl_crash_guard_install" in ld_src
+          and "park-thread-degraded" in ld_src
+          and "crash: signal=%d stage=%s" in ld_src
+          and "tl_ld_jni_onload_guarded" in ld_src
+          and "tl_ld_jni_onload_guarded" in hle_src
+          and "JNI_OnLoad failed (guarded, degraded)" in hle_src
+          and "media-kit:%s:%s" in ld_src
+          and "tl_crash_guard_install();" in java_src
+          and java_src.index("tl_crash_guard_install();")
+              < java_src.index("tl_ld_set_aot_dir")
+          and 'tl_boot_stage_set("first-frame")' in tev72
+          and "boot: stage=" in apprunner_src
+          and b"crash-guard: installed=%d" in tpl_bin
+          and b"crash: signal=%d" in tpl_bin
+          and b"boot: stage=%s lib=%s" in tpl_bin)
+    cw_src = read("Sources/HuskEngine/husk-tl-codewrite.c")
+    bionic_src = read("Sources/HuskEngine/husk-tl-bionic.c")
+    sun_src = read("Template/back-guard-overlay/src/husk/"
+                   "SunX509Provider.java")
+    check("169 codewrite chain + ICU alias/shim + SunX509",
+          "tl_codewrite_try_handle" in cw_src
+          and "tl_codewrite_rechain" in cw_src
+          and "codewrite: emulated sig=%d" in cw_src
+          and "tl_codewrite_rechain(&g->bus, &g->segv)" in ld_src
+          and ld_src.count("tl_codewrite_try_handle(sig, info, uc)")
+              >= 2
+          and "icu: alias %s -> %s" in ld_src
+          and "icu_sym_in" in ld_src and "icu_sym_any" in ld_src
+          and "icu_shim_find" in bionic_src
+          and '"u_isalpha"' in bionic_src
+          and "icu: shim %s" in bionic_src
+          and "TrustManagerFactory.SunX509" in sun_src
+          and "KeyManagerFactory.SunX509" in sun_src
+          and "com.android.org.conscrypt.TrustManagerFactoryImpl"
+              in sun_src
+          and "SunX509Provider.install();" in apprunner_src
+          and b"codewrite: emulated sig=%d" in tpl_bin
+          and b"icu: alias" in tpl_bin
+          and b"icu: shim" in tpl_bin
+          and b"SunX509" in dex57
+          and b"tls: SunX509 alias installed" in dex57)
+    gfx_src = read("Sources/HuskEngine/husk-tl-dvm-graphics.c")
+    store_src = read("Sources/AndroidContainerPlugin/Store.swift")
+    storeview_src = read(
+        "Sources/AndroidContainerPlugin/StoreView.swift")
+    looper_src = read(
+        "Template/back-guard-overlay/src/android/os/Looper.java")
+    check("170 music present + store detail fallback/hiwiki",
+          "present-skipdiff" in gfx_src
+          and "S.skip_streak < 30" in gfx_src
+          and "int64_t gt0 = gpu_count_now_ns();" in gfx_src
+          and "gpu_count_present(b->w, b->h, band_rows, gt0)"
+              in gfx_src
+          and "mq-slow: count=" in looper_src
+          and "latestAssetsResult" in store_src
+          and "expanded_assets" in store_src
+          and "git.hiwiki.org/zh-CN/repo/" in store_src
+          and "gh-proxy.com/" in store_src
+          and "store-detail: repo=%@" in store_src
+          and "rate-limited" in store_src
+          and 'Button(T("重试"))' in storeview_src
+          and "GitHub 限流，稍后再试" in storeview_src
+          and b"present-skipdiff" in tpl_bin
+          and b"store-detail:" in plugin_bin
+          and b"git.hiwiki.org" in plugin_bin
+          and b"mq-slow: count=" in dex57)
+    bridge_src = read("Sources/SkiaBridge/skia-bridge.cpp")
+    http_src = read("Sources/HuskEngine/husk-tl-http.m")
+    capture_src = read(
+        "Sources/AndroidContainerPlugin/CaptureView.swift")
+    settings_src = read(
+        "Sources/AndroidContainerPlugin/PluginSettings.swift")
+    check("171 hiwiki visible + capture + gpu gates migrated",
+          'sourceRow(name: "HiWiki"' in storeview_src
+          and 'tag: T("内置备用")' in storeview_src
+          and 'selectSource("hiwiki")' in storeview_src
+          and "selectedSource" in store_src
+          and "loadHiWiki" in store_src
+          and "parseHiWikiCatalog" in store_src
+          and "hiwiki-missing" in store_src
+          and "platform/android/" in store_src
+          and "DropShadow" in bridge_src
+          and "return SKB_UNSUP_HAIRLINE" not in gfx_src
+          and gfx_src.count("return SKB_UNSUP_SHADOW;") == 1
+          and "src_clamped" in gfx_src
+          and "gpuSharePct" in gfx_src
+          and "make_line_uncached" in gfx_src
+          and "apkcontainer_capture_set" in http_src
+          and "https=metadata" in http_src
+          and "capture_sensitive" in http_src
+          and "captureEnabled" in settings_src
+          and "boolSetting(captureKey, default: false)"
+              in settings_src
+          and "geek && PluginSettings.captureEnabled"
+              in settings_src
+          and "HTTPS 只记连接信息，不解密" in capture_src
+          # <=15B Swift small strings: immediates, not in
+          # __cstring; long labels prove compiled views.
+          and "HiWiki 未收录".encode() in plugin_bin
+          and "HTTPS 只记连接信息，不解密".encode()
+              in plugin_bin
+          and b"gpuSharePct" in tpl_bin
+          and b"capture: enabled=" in tpl_bin
+          and b"travAvgMs=" in dex57)
+    vau_src = read("Template/back-guard-overlay/src/android/"
+                   "view/ViewAnimationUtils.java")
+    check("172 circular-reveal overlay + animator null audit",
+          "createCircularReveal" in vau_src
+          and "ValueAnimator.ofFloat" in vau_src
+          and "setClipBounds(null)" in vau_src
+          and "anim: circular-reveal created "
+              "src=overlay-0a894934" in vau_src
+          and "huskProps" in vau_src
+          and b"Landroid/view/ViewAnimationUtils;" in dex57
+          and b"Landroid/animation/AnimatorInflater;" in dex57
+          and b"Landroid/animation/FloatArrayEvaluator;"
+              in dex57
+          and b"Landroid/animation/IntArrayEvaluator;"
+              in dex57
+          and b"Landroid/view/animation/AnimationUtils;"
+              in dex57
+          and b"anim: circular-reveal created "
+              b"src=overlay-0a894934" in dex57)
+    gfx_c = read("Sources/HuskEngine/husk-tl-dvm-graphics.c")
+    bridge_cpp = read("Sources/SkiaBridge/skia-bridge.cpp")
+    mt_src = read("Sources/AndroidContainerPlugin/"
+                  "MultitaskLauncher.swift")
+    home_src = read("Sources/AndroidContainerPlugin/"
+                    "ContainerHomeView.swift")
+    tpl_app_src = read("Template/Sources/ContainerTemplate/"
+                       "ContainerTemplateApp.swift")
+    check("173 large-bmp + fullscreen + direct-enter",
+          "if (b->sk_exposed) bm_touch" not in gfx_c
+          and "cum_large_exposed" in gfx_c
+          and "kBmpLargeMaxBytes = 128u" in bridge_cpp
+          and "SkMipmapMode::kLinear" in bridge_cpp
+          and b"Lhusk/ViewRoot;" in dex57
+          and b"Lhusk/DecorView;" in dex57
+          and b"fullscreen: immersive=" in dex57
+          and "statusBarHidden(immersiveHidden)" in tpl_app_src
+          and "apkcontainer_immersive_hidden" in tpl_app_src
+          and "direct-focus=ok" in mt_src
+          and "fullscreenTimers" in mt_src
+          and "session-verified=1" in home_src
+          and "progress-reset=stuck" not in home_src
+          and b"direct-focus=ok" in plugin_bin
+          and b"reenter: first-frame result=" in tpl_bin)
+    tts_src = read("Template/back-guard-overlay/src/android/"
+                   "speech/tts/TextToSpeech.java")
+    full_swift = read("Template/Sources/ContainerTemplate/"
+                      "TemplateFull.swift")
+    android_c = read("Sources/HuskEngine/"
+                     "husk-tl-dvm-android.c")
+    check("174 tts + orientation + music proof",
+          "speakInternal" in tts_src
+          and "onInit(SUCCESS)" in tts_src
+          and b"Landroid/speech/tts/TextToSpeech;" in dex57
+          and b"tts: speak count=" in dex57
+          and "AVSpeechSynthesizer" in full_swift
+          and "tts: speak count=" in full_swift
+          and "apkcontainer_orientation_requested" in android_c
+          and "orientation: requested=%d src=0a894934"
+              in android_c
+          and "requestGeometryUpdate" in tpl_app_src
+          and "orientation: applied=" in tpl_app_src
+          and b"tts: speak count=" in tpl_bin
+          and b"orientation: applied=" in tpl_bin)
+    geek_src = read("Sources/AndroidContainerPlugin/"
+                    "GeekTools.swift")
+    card_src = home_src.split(
+        "fileprivate func toolCard")[1].split(
+        "struct ModifierSwitchView")[0]
+    check("175 home tool grid single-line equal-height + geek tools hub",
+          "count: 4" in home_src
+          and card_src.count(".lineLimit(1)") >= 2
+          and "minHeight: 92" in card_src
+          and "maxHeight: 92" in card_src
+          and "chevron.right" not in card_src
+          and "geekFeaturesVisible" in home_src
+          and geek_src.startswith("#if ANDROID_GEEK")
+          and all(f"struct {t}" in geek_src for t in [
+              "GeekToolsHubView", "GeekLogsView",
+              "GeekFilesView", "GeekPerfView",
+              "GeekNetworkView", "GeekAppsView",
+              "GeekPermissionsView",
+              "GeekProcessesView", "GeekBackupView",
+              "GeekCleanupView", "GeekDeviceView",
+              "GeekTuningView", "GeekRootView"])
+          and "无真特权" in geek_src
+          and "Root/Shizuku/面具为沙盒模拟，无真特权"
+              .encode() in plugin_bin)
+    inst_src = read("Sources/AndroidContainerPlugin/"
+                    "ApkInstaller.swift")
+    settings_src = read(
+        "Sources/AndroidContainerPlugin/"
+        "PluginSettings.swift")
+    check("176 fresh-install launch + geek collapse",
+          "requestHostRescan" in mt_src
+          and "willEnterForegroundNotification" in mt_src
+          and "FreshInstallTracker.mark" in inst_src
+          and 'reason: "install-complete"' in inst_src
+          and 'reason: "fresh-install"' in home_src
+          and 'reason: "launch-retry"' in home_src
+          and "session-verified=0" in home_src
+          and "launchFailureTarget" in home_src
+          and "launchClassicOnly" in home_src
+          and "重启 Gnoix 后" not in home_src
+          and b"session-verified=" in plugin_bin
+          and b"host-rescan=" in plugin_bin
+          and "geekToolsCollapsed" in home_src
+          and "if !geekToolsCollapsed" in home_src
+          and "androidcontainer.geekToolsCollapsed"
+              in settings_src
+          and b"androidcontainer.geekToolsCollapsed"
+              in plugin_bin)
+    cs_src = read("Sources/HuskEngine/husk-tl-codesign.c")
+    check("177 cert team not hardcoded + host-derived",
+          "LSNKZ9QV8B" not in inst_src
+          and "expectedTeamID" not in inst_src
+          and "hostTeamID()" in inst_src
+          and "LCCertificateTeamID" in inst_src
+          and "certUnreadable" in inst_src
+          and "certExpired" in inst_src
+          and "credentials.ident" in inst_src
+          and "vt == 0x1e" in cs_src
+          and "CN fallback" in cs_src
+          and b"cert: result=" in plugin_bin
+          and b"LSNKZ9QV8B" not in plugin_bin
+          and '"cert.p12"' in inst_src
+          and '"pass.txt"' in inst_src
+          and '"LCCertificateData.prev"' in inst_src
+          and b"LCCertificateData.prev" in plugin_bin)
+    check("178 merged single package + incremental",
+          any("Template.app/java-runtime/"
+              "back-guard-overlay.dex" in n for n in blobs)
+          and any("Template.app/java-runtime/"
+                  "husk-framework-core.dex" in n
+                  for n in blobs)
+          and "legacyAcceptedSHA256" in runtime70
+          and "legacyAcceptedSHA256" in read(
+              "Sources/AndroidContainerPlugin/"
+              "EditionPack.swift"))
+    _ov = read("Template/back-guard-overlay/src/android/"
+               "animation/PropertyValuesHolder.java")
+    check("179 animation compat ofMulti/converter/path",
+          "ofMultiFloat(String name, float[][]" in _ov
+          and "samplePath" in _ov
+          and _ov.count("return null") == 1
+          and b"ofMultiFloat" in open(os.path.join(
+              ROOT, "Template/java-runtime/"
+              "back-guard-overlay.dex"), "rb").read())
     print(f"\n{len(PASS)} pass, {len(FAIL)} fail")
     return 1 if FAIL else 0
 

@@ -1,23 +1,17 @@
 {
   "id": "androidcontainer",
-  "version": "1.0.0",
-  "build": "0e04bc77",
+  "version": "1.0.1",
+  "build": "0a894934",
   "body": {
-    "name": "AndroidContainer-1.0.0.gnoixplugin",
-    "sha256": "b1a4039b1513593b0cfd63f8e905a5e3b228781191c3cb24ccbc373f2765dcd9",
-    "size": 4254348,
-    "url": "https://github.com/RayofMoss/android-container/releases/download/v1.0.0/AndroidContainer-1.0.0.gnoixplugin"
-  },
-  "runtime": {
-    "name": "AndroidContainerRunPack-1.0.0.acpack",
-    "sha256": "64a12f37448cbcb7abab85e032c99bb1f358c40704296d2a4021930dabb045dc",
-    "size": 60654481,
-    "url": "https://github.com/RayofMoss/android-container/releases/download/v1.0.0/AndroidContainerRunPack-1.0.0.acpack"
+    "name": "AndroidContainer-1.0.1.gnoixplugin",
+    "sha256": "181f3e212160196db987fa38c0183a6cc8869aa02783b044a4d5b3dfcb7e59a2",
+    "size": 82208562,
+    "url": "https://github.com/RayofMoss/android-container/releases/download/v1.0.1/AndroidContainer-1.0.1.gnoixplugin"
   },
   "geek": {
-    "name": "AndroidContainerGeek-1.0.0.acpack",
-    "sha256": "39440dace971c3e1131112e666dadb80a90dca21690cc0615e5ef3a137ad6b71",
-    "size": 1677671,
-    "url": "https://github.com/RayofMoss/android-container/releases/download/v1.0.0/AndroidContainerGeek-1.0.0.acpack"
+    "name": "AndroidContainerGeek-1.0.1.acpack",
+    "sha256": "ebd994766d75a80abbed5661b070533ea80a9fe5d248b8d34ec8f24966ff0aa2",
+    "size": 1689103,
+    "url": "https://github.com/RayofMoss/android-container/releases/download/v1.0.1/AndroidContainerGeek-1.0.1.acpack"
   }
 }

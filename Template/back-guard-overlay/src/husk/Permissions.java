@@ -4,7 +4,7 @@
  * ContextImpl, LocationManager, NotificationManager,
  * AudioRecord, AppRunner) call here; natives gate on the
  * switch mask and forward to the template's iOS system
- * authorization + data paths. src=overlay-0e04bc77 in logs proves
+ * authorization + data paths. src=overlay-0a894934 in logs proves
  * this dex is the loaded one.
  */
 package husk;
@@ -54,7 +54,7 @@ public final class Permissions {
         android.util.Log.i("Husk", "perm-guest: req=" + sReq
                 + " grant=" + sGrant + " deny=" + sDeny
                 + " check=" + sCheck + " mask=" + safeMask()
-                + " src=overlay-0e04bc77");
+                + " src=overlay-0a894934");
         try { logProof(); } catch (Throwable ignored) {}
         return r;
     }

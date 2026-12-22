@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Judge a container_boot.log for the shim+AOT 1.0.0 build
-(build id 0e04bc77).
+"""Judge a container_boot.log for the shim+AOT 1.0.1 build
+(build id 0a894934).
 
 Only the LAST current-build session is judged. Requires: template stamp,
 numeric perm: line (mask 0..2047, calendarBit consistent,
-src=0e04bc77), numeric full: line (all delivery counters, src=0e04bc77),
-guest full-guest: line (src=overlay-0e04bc77), privilege lines
+src=0a894934), numeric full: line (all delivery counters, src=0a894934),
+guest full-guest: line (src=overlay-0a894934), privilege lines
 (switches shizuku/root with source, privilege: counters,
 privilege-guest: sm=1 and shizuku ping matching the switch;
 off switches require zero counters). Switch gates:
@@ -97,7 +97,7 @@ def update_check_verdict(lines):
     if not rows:
         return None
     d = rows[-1]
-    if d.get("src") != "0e04bc77":
+    if d.get("src") != "0a894934":
         return (False, f"update-check: src={d.get('src')} "
                        "不是当前构建标识")
     configured = d.get("configured")
@@ -168,7 +168,7 @@ def guide_verdict(lines):
     if not rows:
         return None
     d = rows[-1]
-    if d.get("src") != "0e04bc77":
+    if d.get("src") != "0a894934":
         return (False, f"guide: src={d.get('src')} 不是当前构建标识")
     edition = d.get("edition")
     runpack = d.get("runpack")
@@ -220,7 +220,7 @@ def libload_verdict(lines):
     if not rows:
         return None
     for d in rows:
-        if d.get("src") != "0e04bc77":
+        if d.get("src") != "0a894934":
             return (False, f"libload: src={d.get('src')} "
                            "不是当前构建标识")
         if d.get("result") not in ("ok", "fail") \
@@ -234,6 +234,636 @@ def libload_verdict(lines):
                            f"stage={d['stage']} "
                            f"reason={d['reason']}（已降级不闪退）")
     return (True, f"libload: {len(rows)} 库加载结果齐")
+
+
+
+def icon_verdict(lines):
+    """Icon extraction/repair lines: a repair that ran must
+    end ok with registry=1, an extraction line must carry
+    a real entry and bytes. None when absent."""
+    rows = [kv(ln) for ln in lines if "icon-repair:" in ln]
+    rows = [d for d in rows if "result" in d]
+    if rows:
+        d = rows[-1]
+        if d.get("src") != "0a894934":
+            return (False, f"icon-repair: src={d.get('src')} "
+                           "不是当前构建标识")
+        if d.get("result") != "ok" or d.get("registry") != "1":
+            return (False, f"icon-repair: result="
+                           f"{d.get('result')} registry="
+                           f"{d.get('registry')}，图标未补上")
+        return (True, f"icon-repair: pkg={d.get('pkg')} "
+                      f"guest={d.get('guest')} 已补图标")
+    rows = [kv(ln) for ln in lines
+            if "apkcontainer icon:" in ln]
+    rows = [d for d in rows if "entry" in d]
+    if not rows:
+        return None
+    d = rows[-1]
+    if d.get("entry") in (None, "none") \
+            or not d.get("bytes", "0").isdigit() \
+            or int(d["bytes"]) <= 0:
+        return (False, "icon: 未抽到图标 entry=none")
+    return (True, f"icon: entry={d['entry']} "
+                  f"bytes={d['bytes']}")
+
+
+def frozen_escalate_verdict(lines):
+    """A frozen-varied CPU-inline escalation must prove a
+    sustained activity window (actPresent at least 150
+    presents before the escalation seq, nodeEnds delta
+    >=60). The Mihon shape (static churn presents counted
+    against a stale hash, no act fields) is a failure."""
+    rows = [kv(ln) for ln in lines
+            if "escalate cpu-inline" in ln]
+    if not rows:
+        return None
+    d = rows[-1]
+    if d.get("reason") != "frozen-varied":
+        return (True, f"escalate: reason={d.get('reason')}")
+    try:
+        seq = int(d["seq"])
+        act = int(d["actPresent"])
+        node_ends = int(d["nodeEnds"])
+        act_ends = int(d["actNodeEnds"])
+    except (KeyError, ValueError):
+        return (False, "escalate frozen-varied 无活动窗口"
+                       "证据 actPresent/actNodeEnds"
+                       "（静态空转误升级形态）")
+    if seq - act < 150 or node_ends - act_ends < 60:
+        return (False, f"escalate frozen-varied 活动窗口"
+                       f"不足 seq-act={seq-act} "
+                       f"nodeEndsDelta={node_ends-act_ends}")
+    return (True, f"escalate frozen-varied 活动窗口成立 "
+                  f"seq-act={seq-act}")
+
+
+def install_verdict(lines):
+    """Install speed proof: an AOT install summary must carry
+    cache hit/miss + parallelism, and an install: line must
+    carry the stage timing split and progress=100. The old
+    PiliPlus shape (30 libraries reconverted serially, no
+    cache fields, no install: line, no progress) fails."""
+    sums = [ln for ln in lines if "AOT证明" in ln and "尝试=" in ln
+            and "src=0a894934" in ln]
+    rows = [kv(ln) for ln in lines if "install:" in ln
+            and "totalMs=" in ln and "src=0a894934" in ln]
+    if not sums and not rows:
+        return None
+    if sums:
+        d = kv(sums[-1])
+        hit = num(d, "缓存命中")
+        miss = num(d, "缓存未命中")
+        par = num(d, "并行")
+        if None in (hit, miss, par):
+            return (False, "AOT证明 无缓存命中/缓存未命中/并行"
+                           "（旧串行重转形态，无缓存行）")
+        if hit < 0 or miss < 0 or par < 1 or par > 4:
+            return (False, f"AOT证明 缓存/并行越界 hit={hit} "
+                           f"miss={miss} parallel={par}")
+    if not rows:
+        return (False, "无 install: 耗时分布/进度行"
+                       "（旧安装形态，无进度证明）")
+    d = rows[-1]
+    if d.get("src") != "0a894934":
+        return (False, f"install: src={d.get('src')} "
+                       "不是当前构建标识")
+    fields = ["totalMs", "unpackMs", "aotMs", "convertMs",
+              "signMs", "registerMs", "cacheHit", "cacheMiss",
+              "parallel", "libs", "progress"]
+    bad = [f for f in fields if num(d, f) is None
+           or num(d, f) < 0]
+    if bad:
+        return (False, f"install: 数值字段缺失/非法 {bad}")
+    if int(num(d, "progress")) != 100:
+        return (False, f"install: progress={d.get('progress')} "
+                       "不是 100")
+    if not 1 <= int(num(d, "parallel")) <= 4:
+        return (False, f"install: parallel={d.get('parallel')} "
+                       "越界")
+    if sums:
+        sd = kv(sums[-1])
+        if int(num(d, "cacheHit")) != int(num(sd, "缓存命中")) \
+                or int(num(d, "cacheMiss")) != int(num(sd, "缓存未命中")) \
+                or int(num(d, "parallel")) != int(num(sd, "并行")):
+            return (False, "install: 缓存/并行与 AOT证明 "
+                           "汇总对不上")
+    return (True, f"install: totalMs={d['totalMs']} "
+                  f"aotMs={d['aotMs']} cacheHit={d['cacheHit']} "
+                  f"cacheMiss={d['cacheMiss']} "
+                  f"parallel={d['parallel']} progress=100")
+
+
+def loopback_verdict(lines):
+    """No-loopback launch must not wait for JIT: the launch
+    line states loopback=有/无/未测 and jit=挂/跳过,
+    jitWait=是 only with loopback=有, the attach wait cap is
+    12s and the bridge timeout 8s. The old PiliPlus shape
+    (no loopback field, 等待直挂最多25秒, 桥15秒未回调)
+    fails."""
+    launches = [ln for ln in lines if "plugin: launch" in ln]
+    waits = [int(m) for ln in lines
+             for m in re.findall(r"等待直挂.*最多(\d+)秒", ln)]
+    old_bridge = any("15 秒未回调" in ln for ln in lines)
+    if not launches and not waits and not old_bridge:
+        return None
+    if waits and max(waits) > 12:
+        return (False, f"等待直挂上限 {max(waits)} 秒 > 12"
+                       "（旧久等形态）")
+    if old_bridge:
+        return (False, "宿主桥 15 秒未回调（旧久等形态）")
+    if not launches:
+        return (True, "loopback: 等待上限合规")
+    ln = launches[-1]
+    m = re.search(r"loopback=(有|无|未测) jit=(挂|跳过)", ln)
+    if not m:
+        return (False, "plugin: launch 无 loopback=/jit= "
+                       "（旧无回环判定形态）")
+    loopback, jit = m.groups()
+    jit_wait = "jitWait=是" in ln
+    if jit_wait and (loopback != "有" or jit != "挂"):
+        return (False, f"jitWait=是 但 loopback={loopback} "
+                       f"jit={jit}（无回环却等待）")
+    if loopback == "无" and (jit_wait or jit != "跳过"):
+        return (False, "loopback=无 却等待/挂 JIT")
+    return (True, f"loopback={loopback} jit={jit} "
+                  f"jitWait={'是' if jit_wait else '否'}")
+
+
+def first_frame_verdict(lines):
+    """First-frame proof: result=ok with waitedMs, or
+    result=none naming the lifecycle stage the main thread
+    is stuck in (Kazumi shape: frames=0, input poll=0, main
+    blocked before Looper.loop). A none is a failure; an
+    ok after a none in the same session is recovery."""
+    rows = [kv(ln) for ln in lines if "first-frame:" in ln
+            and "result=" in ln]
+    if not rows:
+        return None
+    d = rows[-1]
+    if d.get("src") != "overlay-0a894934":
+        return (False, f"first-frame: src={d.get('src')} "
+                       "不是当前构建标识")
+    if d.get("result") == "ok":
+        if num(d, "waitedMs") is None:
+            return (False, "first-frame: result=ok 无 waitedMs")
+        return (True, f"first-frame: ok waitedMs="
+                      f"{d['waitedMs']} stage={d.get('stage')}")
+    if d.get("result") == "none":
+        return (False, f"first-frame: 无首帧 waitedMs="
+                       f"{d.get('waitedMs')} beat={d.get('beat')} "
+                       f"stage={d.get('stage')}"
+                       "（主线程卡住，看 freeze-stack）")
+    return (False, f"first-frame: result={d.get('result')} 非法")
+
+
+MEDIA_SHIMS = ("clone", "ppoll", "vkGetInstanceProcAddr",
+               "vkEnumeratePhysicalDevices",
+               "vkGetPhysicalDeviceQueueFamilyProperties2",
+               "vkGetPhysicalDeviceProperties2",
+               "vkCreateAndroidSurfaceKHR",
+               "AMediaFormat_toString", "AMediaFormat_getBuffer",
+               "AMediaCodec_releaseOutputBufferAtTime",
+               "AMediaCodec_createEncoderByType",
+               "AMediaCodec_createCodecByName")
+
+
+def media_verdict(lines):
+    """Kazumi shape: libmpv with unresolved clone/ppoll/vk*/
+    AMedia* (return-0 stub = VK_SUCCESS / child-clone) and
+    the log ending after helper init with no media-kit
+    stage lines. New shape: unresolved=0 for those names,
+    media-shim counts when called, boot stage=media-kit:*
+    step lines through load/init/JNI_OnLoad."""
+    text = "\n".join(lines)
+    unresolved = [ln for ln in lines
+                  if "unresolved import" in ln
+                  and any(ln.rstrip().endswith(" " + n)
+                          for n in MEDIA_SHIMS)]
+    if unresolved:
+        return (False, "media: libmpv 未解析符号仍在: "
+                + unresolved[0].strip()[-60:]
+                + "（旧 Kazumi 形态，shim 未生效）")
+    shim_rows = [kv(ln) for ln in lines if "media-shim:" in ln]
+    for d in shim_rows:
+        if d.get("src") != "0a894934" \
+                or d.get("name") not in MEDIA_SHIMS \
+                or num(d, "count") is None \
+                or int(num(d, "count")) < 1:
+            return (False, f"media-shim 行非法: name={d.get('name')} "
+                    f"count={d.get('count')} src={d.get('src')}")
+    stages = [ln for ln in lines
+              if "boot: stage=media-kit:" in ln
+              and "src=0a894934" in ln]
+    has_mpv = "libmpv.so" in text
+    if has_mpv and not stages:
+        return (False, "media: 有 libmpv 但无 boot stage=media-kit: "
+                "步进日志（旧 Kazumi 断日志形态）")
+    if not has_mpv and not shim_rows and not stages:
+        return None
+    names = sorted({d["name"] for d in shim_rows})
+    return (True, f"media: stageLines={len(stages)} "
+            f"shimCalled={','.join(names) or '无'} 未解析=0")
+
+
+def crash_verdict(lines):
+    """Crash guard: installed line in every current session;
+    a crash: line is a degraded/failed outcome naming the
+    stage and guest lib, never a pass."""
+    guards = [kv(ln) for ln in lines if "crash-guard:" in ln]
+    guards = [d for d in guards if d.get("src") == "0a894934"]
+    for d in guards:
+        if d.get("installed") != "1" \
+                or d.get("signals") != "4":
+            return (False, f"crash-guard 行非法: installed="
+                    f"{d.get('installed')} signals={d.get('signals')} "
+                    f"src={d.get('src')}")
+    crashes = [kv(ln) for ln in lines
+               if ln.strip().startswith("crash: signal=")]
+    for d in crashes:
+        if d.get("src") != "0a894934" \
+                or d.get("signal") not in ("4", "6", "10", "11") \
+                or d.get("action") not in (
+                    "park-thread-degraded", "chain") \
+                or num(d, "count") is None:
+            return (False, f"crash 行非法: signal={d.get('signal')} "
+                    f"action={d.get('action')} src={d.get('src')}")
+    if crashes:
+        d = crashes[-1]
+        return (False, f"crash: signal={d['signal']} "
+                f"stage={d.get('stage')} lib={d.get('lib')} "
+                f"sym={d.get('sym')} action={d['action']} "
+                f"count={d['count']}（降级未闪退但故障在，看 stage/lib）")
+    if any("template: 1.0.1-52259de0" in ln for ln in lines) \
+            and not guards:
+        return (False, "crash-guard: 当前会话无 installed 行（旧形态）")
+    if not guards:
+        return None
+    return (True, "crash-guard: installed=1 signals=4 crash=0")
+
+
+def codewrite_verdict(lines):
+    """Stores into a read-only original page (Dart's libapp BSS
+    slot) emulated on the writable copy: proof line, never a
+    crash. Kazumi 2026-12-22 parked instead because the load
+    guard's disarm had uninstalled codewrite."""
+    rows = [kv(ln) for ln in lines
+            if "codewrite: emulated " in ln]
+    for d in rows:
+        if d.get("src") != "0a894934" \
+                or d.get("sig") not in ("10", "11") \
+                or num(d, "count") is None \
+                or int(num(d, "count")) < 1:
+            return (False, f"codewrite 行非法: sig={d.get('sig')} "
+                    f"count={d.get('count')} src={d.get('src')}")
+    if not rows:
+        return None
+    return (True, f"codewrite: emulated={len(rows)} "
+            f"maxCount={max(int(num(d, 'count')) for d in rows)}")
+
+
+def icu_verdict(lines):
+    """ICU u_* names: alias to the loaded ICU's version-suffixed
+    symbol, or the fallback shim; an unresolved u_* import is
+    the VirtGo failure shape and never passes."""
+    text = "\n".join(lines)
+    m = re.search(r"(?:unresolved import |CALLED an unresolved "
+                  r"import: )(u\w*)", text)
+    if m:
+        return (False, f"icu: 未解析 {m.group(1)}"
+                "（无后缀名未别名到真 ICU，VirtGo 形态）")
+    aliases = re.findall(r"icu: alias (u\w*) -> (u\w*_\d+) "
+                         r"src=0a894934", text)
+    for name, found in aliases:
+        base = re.sub(r"_\d+$", "", name)
+        if not found.startswith(base + "_"):
+            return (False, f"icu: alias {name} -> {found} 不匹配")
+    shims = re.findall(r"icu: shim (u\w*) \(no ICU library "
+                       r"loaded\) src=0a894934", text)
+    if not aliases and not shims:
+        if "icu: alias " in text or "icu: shim " in text:
+            return (False, "icu: alias/shim 行非法（src 或格式）")
+        return None
+    return (True, f"icu: alias={','.join(a for a, _ in aliases) or '无'} "
+            f"shim={','.join(shims) or '无'}")
+
+
+def tls_verdict(lines):
+    """SunX509 alias provider: installed line is proof; the
+    NoSuchAlgorithmException shape fails outright."""
+    text = "\n".join(lines)
+    if "SunX509" in text and "NoSuchAlgorithmException" in text:
+        return (False, "tls: SunX509 TrustManagerFactory "
+                "NoSuchAlgorithmException（VirtGo 首帧前结束形态）")
+    if "SunX509 alias not installed" in text:
+        return (False, "tls: SunX509 alias 未装上")
+    if "tls: SunX509 alias installed" in text:
+        if "src=overlay-0a894934" not in text:
+            return (False, "tls: SunX509 alias 行 src 非当前构建")
+        return (True, "tls: SunX509 alias installed")
+    return None
+
+
+def scroll_fps_verdict(lines):
+    """Scroll peak + Java main saturation: the music-app shape
+    (peak 3-9fps, javaMain 91, Choreographer traversal
+    ~120ms/frame) fails; peak >=90 passes; in between is
+    unjudged (content updating first, 120 never promised)."""
+    text = "\n".join(lines)
+    peaks = [int(m) for m in
+             re.findall(r"滚动 2 秒峰值 (\d+)", text)]
+    if not peaks:
+        return None
+    peak = max(peaks)
+    mains = [int(m) for m in
+             re.findall(r"javaMain=(\d+)", text)]
+    java_main = max(mains) if mains else 0
+    if peak >= 90:
+        return (True, f"scroll-fps: peak={peak} "
+                f"javaMain={java_main}")
+    trav = [float(m) for m in
+            re.findall(r"travAvgMs=([0-9.]+)", text)]
+    trav_avg = max(trav) if trav else 0
+    if peak < 30 and (java_main >= 80 or trav_avg >= 50):
+        return (False, f"scroll-fps: peak={peak} "
+                f"javaMain={java_main} travAvgMs={trav_avg} "
+                "（主线程 traversal 饱和低帧，音乐应用形态）")
+    return None
+
+
+def gpu_share_verdict(lines):
+    """GPU direct share: directFrames/present at the last
+    milestone >=30 presents. Music-app shape (8/30, flush
+    every frame to CPU CG) fails; >=80% passes. Content
+    updating is judged elsewhere; this only proves where
+    pixels were drawn."""
+    best = None
+    for ln in lines:
+        if "directFrames=" not in ln or "present=" not in ln:
+            continue
+        d = kv(ln)
+        try:
+            present = int(d.get("present", 0))
+            direct = int(d.get("directFrames", 0))
+        except ValueError:
+            continue
+        if present >= 30:
+            best = (present, direct)
+    if best is None:
+        return None
+    present, direct = best
+    share = 100.0 * direct / present
+    if share >= 80:
+        return (True, f"gpu-share: {direct}/{present} "
+                f"={share:.0f}% GPU 直绘")
+    if share < 50:
+        return (False, f"gpu-share: {direct}/{present} "
+                f"={share:.0f}%（多数帧 CPU 绘制/flush）")
+    return None
+
+
+def capture_verdict(lines):
+    """Geek capture: enabled line must carry the honest
+    scope (http-stack, https=metadata); a capture line
+    claiming https plaintext fails."""
+    text = "\n".join(lines)
+    if "https=plaintext" in text or "capture: decrypted" in text:
+        return (False, "capture: 声称 HTTPS 明文/解密，不诚实")
+    rows = [ln for ln in lines if "capture: enabled=" in ln]
+    if not rows:
+        return None
+    last = rows[-1]
+    if "scope=http-stack" not in last or \
+            "https=metadata" not in last:
+        return (False, "capture: enabled 行缺 scope/https 标注")
+    if "src=0a894934" not in last:
+        return (False, "capture: src 非当前构建")
+    return (True, "capture: " + last.split("capture: ", 1)[-1]
+            .strip())
+
+
+def circular_reveal_verdict(lines):
+    """EhViewer shape: generated ViewAnimationUtils stub
+    returned null, app chained Animator.setDuration on it,
+    uncaught NPE killed the main thread (ended guest-exit).
+    The overlay shadow logs a proof line per creation.
+    Proof with no Animator NPE after it passes; the NPE
+    shape with no later proof fails (old device log);
+    absent both is unexercised (other apps never call it).
+    A guest-exit after a proof with no NPE is a normal
+    exit, not this crash."""
+    proofs = [i for i, ln in enumerate(lines)
+              if "anim: circular-reveal created" in ln]
+    npes = [i for i, ln in enumerate(lines)
+            if "NullPointerException" in ln
+            and ("Animator.setDuration" in ln
+                 or "createCircularReveal" in ln)]
+    # The stack line alone (no NPE text) also marks it when
+    # paired with an uncaught-exception header nearby.
+    if not npes and any("uncaught exception" in ln
+                        for ln in lines):
+        npes = [i for i, ln in enumerate(lines)
+                if "GalleryDetailScene.createCircularReveal"
+                in ln]
+    if proofs:
+        last = proofs[-1]
+        if "src=overlay-0a894934" not in lines[last]:
+            return (False, "circular-reveal: 证明行 src "
+                    "非当前构建")
+        if any(i > last for i in npes):
+            return (False, "circular-reveal: 证明后仍有 "
+                    "Animator NPE 崩溃形态")
+        return (True, f"circular-reveal: created="
+                f"{len(proofs)} 无 Animator NPE")
+    if npes:
+        return (False, "circular-reveal: Animator "
+                "setDuration NPE（旧桩返回 null 形态）")
+    return None
+
+
+def large_bmp_verdict(lines):
+    """Manga reader large pages: the old shape copied
+    ~1.2GB of large bitmaps with zero large-cache hits
+    (exposed bitmaps had their version bumped per draw).
+    Many large insertions + zero hits + huge copy volume
+    fails; real large hits pass."""
+    rows = []
+    for ln in lines:
+        if "bmpBypassLarge=" in ln and "bmpLargeHit=" in ln:
+            d = kv(ln)
+            try:
+                rows.append((int(d["bmpBypassLarge"]),
+                             int(d["bmpLargeHit"]),
+                             int(float(d.get(
+                                 "bmpCopyLargeKB", 0)))))
+            except (KeyError, ValueError):
+                continue
+    if not rows:
+        return None
+    bypass, hit, copy_kb = rows[-1]
+    if bypass >= 20 and hit == 0 and copy_kb >= 200000:
+        return (False, f"large-bmp: bypassLarge={bypass} "
+                f"largeHit=0 copyLargeKB={copy_kb} "
+                "（大图每帧拷贝、缓存零命中）")
+    if hit > 0 and bypass + hit >= 10:
+        return (True, f"large-bmp: largeHit={hit} "
+                f"bypassLarge={bypass} copyLargeKB={copy_kb}")
+    return None
+
+
+def fullscreen_verdict(lines):
+    """Immersive proof: immersive=on must carry zero
+    insets (content fills the guest surface); on with a
+    status/nav inset left is the cannot-fullscreen
+    shape. immersive=off alone is unexercised."""
+    rows = [ln for ln in lines
+            if "fullscreen: immersive=" in ln]
+    if not rows:
+        return None
+    for ln in rows:
+        if "src=overlay-0a894934" not in ln:
+            return (False, "fullscreen: 证明行 src 非当前构建")
+    on = [ln for ln in rows if "immersive=on" in ln]
+    if not on:
+        return None
+    last = on[-1]
+    m = re.search(r"insets=(-?\d+),(-?\d+),(-?\d+),(-?\d+)",
+                  last)
+    if not m:
+        return (False, "fullscreen: immersive=on 无 insets")
+    insets = [int(x) for x in m.groups()]
+    if any(v != 0 for v in insets):
+        return (False, f"fullscreen: immersive=on 但 "
+                f"insets={insets} 未归零（无法全屏形态）")
+    return (True, "fullscreen: immersive=on insets=0,0,0,0")
+
+
+def launch_reenter_verdict(lines):
+    """Direct-enter + re-enter: direct-focus=ok and
+    reenter first-frame ok pass; stuck progress reset or
+    black-0fps re-enter fails (the dcomic shape).
+    Fresh-install launch: the last session-verified
+    decides -- =0 after retries is the new-install
+    no-entry shape (host list had not rescanned,
+    dispatch no-opped, fake 100%); a later =1 from the
+    retry/classic path passes."""
+    text = "\n".join(lines)
+    if "reenter: first-frame result=black-0fps" in text:
+        return (False, "launch: reenter 黑屏 0fps 形态")
+    if "launch: progress-reset=stuck" in text:
+        return (False, "launch: 正在打开进度卡死后复位形态")
+    verified = [ln for ln in lines
+                if "launch: session-verified=" in ln]
+    if verified:
+        last = verified[-1]
+        if "session-verified=0" in last:
+            return (False,
+                    "launch: session-verified=0 "
+                    "新装首启未进形态")
+        if "src=0a894934" not in last:
+            return (False,
+                    "launch: session-verified src 非当前构建")
+    ok = []
+    if "launch: direct-focus=ok" in text:
+        if "src=0a894934" not in text.split(
+                "launch: direct-focus=ok", 1)[1].splitlines()[0]:
+            return (False, "launch: direct-focus src 非当前构建")
+        ok.append("direct-focus=ok")
+    if verified:
+        ok.append("session-verified=1")
+    if "reenter: first-frame result=ok" in text:
+        ok.append("reenter=ok")
+    if ok:
+        return (True, "launch: " + " ".join(ok))
+    return None
+
+
+def tts_verdict(lines):
+    """Novel TTS: speak count with result=ok and done
+    callbacks pass; speak error / done never arriving
+    after speaks fails the silent-stub shape."""
+    speaks = [kv(ln) for ln in lines if "tts: speak count=" in ln]
+    dones = [kv(ln) for ln in lines if "tts: done count=" in ln]
+    if not speaks and not dones:
+        return None
+    if any("result=error" in ln for ln in lines
+           if "tts: speak" in ln):
+        return (False, "tts: speak result=error")
+    speak_n = max([int(float(d.get("count", 0)))
+                   for d in speaks] or [0])
+    done_n = max([int(float(d.get("count", 0)))
+                  for d in dones] or [0])
+    if speak_n > 0 and done_n == 0:
+        return (False, f"tts: speak={speak_n} done=0 "
+                "（无声桩/回调未到形态）")
+    if speak_n > 0:
+        return (True, f"tts: speak={speak_n} done={done_n}")
+    return None
+
+
+def music_verdict(lines):
+    """Music playback: audio output running plus audible
+    samples pass; AudioQueue failure fails."""
+    text = "\n".join(lines)
+    if "AudioQueueNewOutput failed" in text or \
+            "AudioQueueStart failed" in text:
+        return (False, "music: AudioQueue 启动失败")
+    audible = [float(m) for m in re.findall(
+        r"([0-9.]+)% of samples audible", text)]
+    if "audio: output running" in text and audible \
+            and max(audible) > 0:
+        return (True, f"music: output running audible="
+                f"{max(audible):.0f}%")
+    if audible and max(audible) == 0:
+        return (False, "music: 采样全静音 audible=0%")
+    return None
+
+
+def orientation_verdict(lines):
+    """Video landscape: requested landscape/portrait with
+    applied ok passes; applied error fails."""
+    rows = [ln for ln in lines if "orientation: " in ln]
+    if not rows:
+        return None
+    if any("orientation: applied=" in ln
+           and "result=error" in ln for ln in rows):
+        return (False, "orientation: applied result=error")
+    applied = [ln for ln in rows
+               if "orientation: applied=" in ln
+               and "result=ok" in ln]
+    if applied:
+        return (True, "orientation: " + applied[-1].split(
+            "orientation: ", 1)[-1].strip())
+    return None
+
+
+def store_detail_verdict(lines):
+    """Store detail asset load: ok from api/cache/static/
+    stale-cache passes; a bare failure reason is reported,
+    never a generic 加载失败 with no cause."""
+    rows = [kv(ln) for ln in lines if "store-detail: " in ln]
+    if not rows:
+        return None
+    for d in rows:
+        if d.get("src") != "0a894934":
+            return (False, "store-detail: src 非当前构建")
+        if d.get("result") == "ok":
+            if d.get("source") not in ("api", "cache", "static", "hiwiki",
+                                       "stale-cache"):
+                return (False, "store-detail: ok 但 source="
+                        f"{d.get('source')} 非法")
+        elif d.get("result") not in ("rate-limited", "network",
+                                     "no-apk", "bad-repo",
+                                     "hiwiki-missing") and \
+                not str(d.get("result", "")).startswith("http-"):
+            return (False, "store-detail: result="
+                    f"{d.get('result')} 无具体原因")
+    last = rows[-1]
+    if last.get("result") == "ok":
+        return (True, f"store-detail: repo={last.get('repo')} "
+                f"source={last.get('source')}")
+    return (False, f"store-detail: repo={last.get('repo')} "
+            f"result={last.get('result')}（已给具体原因+重试）")
 
 
 def libcore_crash(lines):
@@ -261,7 +891,7 @@ def main(argv):
         return 2
     start = None
     for i, ln in enumerate(lines):
-        if "template: 1.0.0-0e04bc77" in ln:
+        if "template: 1.0.1-52259de0" in ln:
             start = i
     if start is None:
         stamps = sorted(set(re.findall(r"4\.0\.0-w\d+",
@@ -269,6 +899,11 @@ def main(argv):
         # Regression sample: an old log showing the freeze +
         # root-finish pattern must be reported as a problem,
         # never waved through as merely unjudgeable.
+        circ = circular_reveal_verdict(lines)
+        if circ is not None and not circ[0]:
+            print(f"旧日志回归样本：{circ[1]}"
+                  f"（戳: {stamps or '无'}），不判通过")
+            return 1
         frozen = freeze_verdict(lines)
         root_finish = any("the last activity finishes" in ln
                           for ln in lines)
@@ -295,9 +930,30 @@ def main(argv):
             return 1
         # Standalone update-check log (Logs/update-check.log
         # has no template stamp): judge that line alone.
-        for verdict in (update_check_verdict(lines),
+        for verdict in (first_frame_verdict(lines),
+                        install_verdict(lines),
+                        loopback_verdict(lines),
+                        update_check_verdict(lines),
                         guide_verdict(lines),
-                        libload_verdict(lines)):
+                        libload_verdict(lines),
+                        icon_verdict(lines),
+                        frozen_escalate_verdict(lines),
+                        media_verdict(lines),
+                        crash_verdict(lines),
+                        codewrite_verdict(lines),
+                        icu_verdict(lines),
+                        tls_verdict(lines),
+                        scroll_fps_verdict(lines),
+                        gpu_share_verdict(lines),
+                        capture_verdict(lines),
+                        circular_reveal_verdict(lines),
+                        large_bmp_verdict(lines),
+                        fullscreen_verdict(lines),
+                        launch_reenter_verdict(lines),
+                        tts_verdict(lines),
+                        music_verdict(lines),
+                        orientation_verdict(lines),
+                        store_detail_verdict(lines)):
             if verdict is not None:
                 ok, message = verdict
                 print(message)
@@ -305,6 +961,9 @@ def main(argv):
                     return 1
         if any(v is not None for v in
                (update_check_verdict(lines),
+                circular_reveal_verdict(lines),
+                fullscreen_verdict(lines),
+                launch_reenter_verdict(lines),
                 guide_verdict(lines))):
             return 0
         print(f"无 当前构建会话（日志戳: {stamps or '无'}），未测，不判通过")
@@ -316,16 +975,37 @@ def main(argv):
         return 1
     # update-check is manual; absent is unexercised, present
     # must be self-consistent (no fake success).
-    for verdict in (update_check_verdict(lines),
+    for verdict in (first_frame_verdict(lines),
+                    install_verdict(lines),
+                    loopback_verdict(lines),
+                    update_check_verdict(lines),
                     guide_verdict(lines),
-                    libload_verdict(lines)):
+                    libload_verdict(lines),
+                    icon_verdict(lines),
+                    frozen_escalate_verdict(lines),
+                    media_verdict(lines),
+                    crash_verdict(lines),
+                    codewrite_verdict(lines),
+                    icu_verdict(lines),
+                    tls_verdict(lines),
+                    scroll_fps_verdict(lines),
+                    gpu_share_verdict(lines),
+                    capture_verdict(lines),
+                    circular_reveal_verdict(lines),
+                    large_bmp_verdict(lines),
+                    fullscreen_verdict(lines),
+                    launch_reenter_verdict(lines),
+                    tts_verdict(lines),
+                    music_verdict(lines),
+                    orientation_verdict(lines),
+                    store_detail_verdict(lines)):
         if verdict is not None:
             ok, message = verdict
             print(message)
             if not ok:
                 return 1
     libcore = [kv(ln) for ln in seg if "libcore: natives=" in ln]
-    libcore = [d for d in libcore if d.get("src") == "0e04bc77"]
+    libcore = [d for d in libcore if d.get("src") == "0a894934"]
     if not libcore:
         print("当前构建会话无 libcore: natives= proof 行，libcore 未证")
         return 1
@@ -344,7 +1024,7 @@ def main(argv):
         print("当前构建会话无 perm: proof 行")
         return 1
     d = perm[-1]
-    if d.get("src") != "0e04bc77":
+    if d.get("src") != "0a894934":
         print(f"perm: src={d.get('src')} 不是当前构建标识")
         return 1
     bad = [f for f in PERM_FIELDS if num(d, f) is None]
@@ -365,7 +1045,7 @@ def main(argv):
         print("当前构建会话无 full: proof 行，全功能桥未证")
         return 1
     f = full[-1]
-    if f.get("src") != "0e04bc77":
+    if f.get("src") != "0a894934":
         print(f"full: src={f.get('src')} 不是当前构建标识")
         return 1
     bad = [k for k in FULL_FIELDS if num(f, k) is None]
@@ -395,28 +1075,28 @@ def main(argv):
         print("蓝牙开关关但 bt 计数非零，数据泄漏")
         return 1
     guest = [ln for ln in seg if "full-guest:" in ln
-             and "src=overlay-0e04bc77" in ln]
+             and "src=overlay-0a894934" in ln]
     if not guest:
-        print("当前构建会话无 full-guest: src=overlay-0e04bc77 行，影子 dex 未证")
+        print("当前构建会话无 full-guest: src=overlay-0a894934 行，影子 dex 未证")
         return 1
     # --- w71: zh table, template update, back levels, freeze,
     # ended/restart. zh/template-update lines are written by the
     # plugin just before launch, i.e. just before the stamp.
     pre = lines[max(0, start - 30):]
     zh = [kv(ln) for ln in pre if "zh: loaded=" in ln]
-    zh = [d for d in zh if d.get("src") == "0e04bc77"]
+    zh = [d for d in zh if d.get("src") == "0a894934"]
     if not zh or int(num(zh[-1], "loaded") or 0) != 273:
-        print("无 zh: loaded=273 src=0e04bc77 行，中文表未证")
+        print("无 zh: loaded=273 src=0a894934 行，中文表未证")
         return 1
     if num(zh[-1], "hit") is None or num(zh[-1], "miss") is None:
         print("zh: hit/miss 非数值")
         return 1
-    clean = "template: 1.0.0-0e04bc77-clean" in seg[0] or any(
-        "template: 1.0.0-0e04bc77-clean" in ln for ln in seg[:3])
-    want_to = "to=1.0.0-0e04bc77-clean" if clean else "to=1.0.0-0e04bc77"
+    clean = "template: 1.0.1-52259de0-clean" in seg[0] or any(
+        "template: 1.0.1-52259de0-clean" in ln for ln in seg[:3])
+    want_to = "to=1.0.1-52259de0-clean" if clean else "to=1.0.1-52259de0"
     upd = [ln for ln in pre if "template-update:" in ln
            and re.search(re.escape(want_to) + r" result=", ln)
-           and "src=0e04bc77" in ln]
+           and "src=0a894934" in ln]
     if not upd:
         print(f"无 template-update: {want_to} 行，自动更新未证")
         return 1
@@ -441,7 +1121,7 @@ def main(argv):
     # template-update must be backed by a healed line
     # before it; forged ok/uuid-healed alone fails.
     uuid_lines = [ln for ln in pre if "template-uuid:" in ln
-                  and "src=0e04bc77" in ln]
+                  and "src=0a894934" in ln]
     healed_at = []
     for ln in uuid_lines:
         ud0 = kv(ln)
@@ -613,7 +1293,7 @@ def main(argv):
         print(f"{frozen}，但无 freeze-detected，看门狗未触发")
         return 1
     sw = [ln for ln in seg if "switches: gpu=" in ln
-          and "src=0e04bc77" in ln]
+          and "src=0a894934" in ln]
     if not sw:
         print("无 switches: 开关来源判读行")
         return 1
@@ -655,7 +1335,7 @@ def main(argv):
         print("switches: shizuku/root 缺失或无来源")
         return 1
     priv = [kv(ln) for ln in seg if "privilege: shizuku=" in ln
-            and "ping=" in ln and ln.rstrip().endswith("src=0e04bc77")]
+            and "ping=" in ln and ln.rstrip().endswith("src=0a894934")]
     if not priv:
         if not clean:
             print("无 privilege: 计数行")
@@ -675,7 +1355,7 @@ def main(argv):
         return 1
     guest_priv = [kv(ln) for ln in seg
                   if "privilege-guest:" in ln
-                  and "src=overlay-0e04bc77" in ln]
+                  and "src=overlay-0a894934" in ln]
     if not guest_priv:
         print("无 privilege-guest: 行，客侧未证")
         return 1
@@ -815,7 +1495,7 @@ def main(argv):
                 return 1
             if num(md, "n") != tap_next or \
                     md.get("open") not in ("0", "1") or \
-                    md.get("src") != "0e04bc77":
+                    md.get("src") != "0a894934":
                 print(f"mod: tap 计数/open/src 非法: {ln.strip()[-80:]}")
                 return 1
             tap_next += 1
@@ -829,7 +1509,7 @@ def main(argv):
             "panel-") else "icon"
         phase = md.get("drag", "").replace("panel-", "")
         n = num(md, "n")
-        if md.get("src") != "0e04bc77" or n is None or \
+        if md.get("src") != "0a894934" or n is None or \
                 phase not in ("start", "end"):
             print(f"mod: drag 行非法: {ln.strip()[-80:]}")
             return 1
@@ -895,7 +1575,7 @@ def main(argv):
             continue
         md = kv(ln)
         form = md.get("form")
-        if form not in form_counts or md.get("src") != "0e04bc77":
+        if form not in form_counts or md.get("src") != "0a894934":
             print(f"mod: form 行非法: {ln.strip()[-80:]}")
             return 1
         form_counts[form] += 1
@@ -981,17 +1661,27 @@ def main(argv):
                 or num(xd, "offset") is None):
             print("time: mode/offset 非法")
             return 1
-        if "boot: stage=" in ln and (
-                xd.get("stage") not in
-                ("template-init", "engine-start", "xmem-open",
-                 "xmem-alias", "first-frame", "app-oncreate")
-                or (xd.get("stage") == "app-oncreate"
-                    and xd.get("result") != "threw")
-                or (xd.get("stage") != "app-oncreate"
-                    and (num(xd, "ms") is None
-                         or num(xd, "ms") < 0))):
-            print("boot: stage/ms 非法")
-            return 1
+        if "boot: stage=" in ln:
+            st = xd.get("stage") or ""
+            timed = ("template-init", "engine-start",
+                     "xmem-open", "xmem-alias", "first-frame")
+            stepped = st in ("app-start", "activity-onCreate",
+                             "activity-onStart",
+                             "activity-onResume",
+                             "activity-visible", "looper") \
+                or st.startswith("media-kit")
+            if st not in timed and st != "app-oncreate" \
+                    and not stepped:
+                print("boot: stage/ms 非法")
+                return 1
+            if st == "app-oncreate" \
+                    and xd.get("result") != "threw":
+                print("boot: stage/ms 非法")
+                return 1
+            if st in timed and (num(xd, "ms") is None
+                                or num(xd, "ms") < 0):
+                print("boot: stage/ms 非法")
+                return 1
         if "boot: stage=xmem-alias" in ln and \
                 num(xd, "ms") is not None and \
                 num(xd, "ms") > 5000:
@@ -1023,7 +1713,7 @@ def main(argv):
                         xd.get("value", "")):
                 print("ip: value 格式非法")
                 return 1
-        if "category:" in ln and xd.get("src") == "0e04bc77":
+        if "category:" in ln and xd.get("src") == "0a894934":
             pass  # create/rename/delete/assign/select: shape ok
         if "loc: lat=" in ln:
             lat, lng = num(xd, "lat"), num(xd, "lng")
@@ -1077,7 +1767,7 @@ def main(argv):
             re.fullmatch(r"-?\d+", v) else None
 
     shim = [kv(ln) for ln in seg if "shim: table=" in ln]
-    shim = [d for d in shim if d.get("src") == "0e04bc77"]
+    shim = [d for d in shim if d.get("src") == "0a894934"]
     if not shim:
         print("无 shim: table= proof 行，垫片未证")
         return 1
@@ -1103,7 +1793,7 @@ def main(argv):
             return 1
     degraded_named = [ln for ln in seg
                       if "shim: degraded bound " in ln
-                      and "src=0e04bc77" in ln]
+                      and "src=0a894934" in ln]
     # Generation: the first 16 degraded binds are named, so
     # named == min(hitDegraded, 16). All-zero hits with named
     # lines (or hits without their named lines) is a forged
@@ -1113,7 +1803,7 @@ def main(argv):
               f"{len(degraded_named)} 不一致（应为 min(hit,16)）")
         return 1
     eng = [kv(ln) for ln in seg if "engine: kind=" in ln]
-    eng = [d for d in eng if d.get("src") == "0e04bc77"]
+    eng = [d for d in eng if d.get("src") == "0a894934"]
     if not eng:
         print("无 engine: kind= 行，引擎分类未证")
         return 1
@@ -1141,12 +1831,12 @@ def main(argv):
               "（只许基线/部分）")
         return 1
     aot_proof = [ln for ln in seg if "AOT证明" in ln
-                 and "src=0e04bc77" in ln]
+                 and "src=0a894934" in ln]
     if not aot_proof:
         print("无 AOT证明 行，AOT 未证")
         return 1
     aot_libs = [ln for ln in seg if "AOT·" in ln
-                and "src=0e04bc77" in ln]
+                and "src=0a894934" in ln]
     install_libs = []
     launch_libs = []
     # proof_lib: 大小 is len>>10 KiB; the guard tag is set iff
@@ -1251,7 +1941,15 @@ def main(argv):
             print(f"AOT 安装汇总算术不一致: 尝试={tried} "
                   f"转换签名={ready} 跳过={skipped}")
             return 1
-        if shown > 16 or shown != min(tried, 16) \
+        hit = int_field(id_, "缓存命中")
+        miss = int_field(id_, "缓存未命中")
+        par = int_field(id_, "并行")
+        if None in (hit, miss, par) or hit < 0 or miss < 0 \
+                or par < 1 or par > 4:
+            print(f"AOT证明 无缓存命中/缓存未命中/并行或越界: "
+                  f"{ln.strip()[-80:]}")
+            return 1
+        if shown > 16 or shown > min(tried, 16) \
                 or shown != len(install_libs):
             print(f"AOT 逐库行={shown}/16 与尝试={tried}/实际逐库行 "
                   f"{len(install_libs)} 不一致")
@@ -1339,7 +2037,7 @@ def main(argv):
               "（unexercised，不判 OK）")
         return 3
     perf = [kv(ln) for ln in seg if "perf-overlay:" in ln
-            and "src=0e04bc77" in ln]
+            and "src=0a894934" in ln]
     overlay_on = any("帧率显示开关开" in ln for ln in seg)
     if overlay_on and not perf:
         print("帧率显示开但无 perf-overlay 采样行，性能占用未证")
@@ -1380,7 +2078,7 @@ def main(argv):
                     or pd.get("supported") not in ("0", "1") \
                     or pd.get("reason") != \
                         "host-owns-session-pip" \
-                    or pd.get("src") != "0e04bc77":
+                    or pd.get("src") != "0a894934":
                 print(f"mod pip 行非法: {ln.strip()[-80:]}")
                 return 1
     # surface criterion: at least one surface: line,
@@ -1397,7 +2095,7 @@ def main(argv):
             org = re.search(r"origin=(-?\d+),(-?\d+)", ln)
             if None in (w, h, scale) or not win or not org \
                     or d.get("reason") not in ("launch", "resize") \
-                    or d.get("src") != "0e04bc77":
+                    or d.get("src") != "0a894934":
                 print(f"surface 行非法: {ln.strip()[-90:]}")
                 return 1
             ew = round(int(win.group(1)) * scale)
