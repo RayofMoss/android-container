@@ -22,9 +22,9 @@ import HuskEngine
 @main
 struct ContainerTemplateApp: App {
     #if ANDROID_GEEK
-    static let templateVersion = "1.0.0-0e04bc77"
+    static let templateVersion = "1.0.1-52259de0"
     #else
-    static let templateVersion = "1.0.0-0e04bc77-clean"
+    static let templateVersion = "1.0.1-52259de0-clean"
     #endif
 
     @Environment(\.scenePhase) private var scenePhase
@@ -35,6 +35,8 @@ struct ContainerTemplateApp: App {
     @State private var waitStarted = false
     @State private var generation = 0
     @State private var restartCount = 0
+    @State private var immersiveHidden = false
+    @State private var orientationReq: Int32 = -1
 
     init() {
         // W17：prepare 只装守卫+读交接；要等直挂时 verdict 推迟到
@@ -46,7 +48,7 @@ struct ContainerTemplateApp: App {
             _pendingWait = State(initialValue: pending)
         }
         TemplateBootLog.write("template: \(Self.templateVersion) 已启动")
-        TemplateBootLog.write("boot: stage=template-init ms=0 src=0e04bc77")
+        TemplateBootLog.write("boot: stage=template-init ms=0 src=0a894934")
         let info = Bundle.main.infoDictionary ?? [:]
         TemplateBootLog.write("template: bundle=\(Bundle.main.bundleIdentifier ?? "?")")
         TemplateBootLog.write("template: displayName=\(info["CFBundleDisplayName"] as? String ?? "?")")
@@ -67,7 +69,7 @@ struct ContainerTemplateApp: App {
             .appendingPathComponent("Frameworks/aot-proof.txt")
         guard let text = try? String(contentsOf: url,
                                      encoding: .utf8) else {
-            return ["AOT证明 无安装证明文件（旧容器，更新模板后有） src=0e04bc77"]
+            return ["AOT证明 无安装证明文件（旧容器，更新模板后有） src=0a894934"]
         }
         return Array(text.split(separator: "\n")
             .map(String.init).prefix(24))
@@ -98,8 +100,8 @@ struct ContainerTemplateApp: App {
                     }
                     .id(generation)
                     .ignoresSafeArea(.all)
-                } else if pendingWait != nil {
-                    TemplateWaitingJITView()
+                } else if let pending = pendingWait {
+                    TemplateWaitingJITView(started: pending.started)
                 } else {
                     TemplateReadyView()
                 }
@@ -155,7 +157,7 @@ struct ContainerTemplateApp: App {
                         if restartCount >= 3 {
                             Button("回容器主页") {
                                 TemplateBootLog.write(
-                                    "ended: reason=limit restart=\(restartCount) home=1 src=0e04bc77")
+                                    "ended: reason=limit restart=\(restartCount) home=1 src=0a894934")
                                 apkcontainerExitToGnoix(
                                     logExit: false)
                             }
@@ -171,6 +173,21 @@ struct ContainerTemplateApp: App {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color(.systemBackground))
+                }
+            }
+            .statusBarHidden(immersiveHidden)
+            .persistentSystemOverlays(
+                immersiveHidden ? .hidden : .automatic)
+            .onReceive(Timer.publish(every: 0.5, on: .main,
+                                     in: .common).autoconnect()) { _ in
+                let hidden = apkcontainer_immersive_hidden() != 0
+                if hidden != immersiveHidden {
+                    immersiveHidden = hidden
+                }
+                let req = apkcontainer_orientation_requested()
+                if req != orientationReq {
+                    orientationReq = req
+                    Self.applyOrientation(req)
                 }
             }
             .onAppear {
@@ -206,12 +223,38 @@ struct ContainerTemplateApp: App {
         }
     }
 
+    static func applyOrientation(_ req: Int32) {
+        // Android: landscape 0/6/8/11, portrait 1/7/9/12.
+        let mask: UIInterfaceOrientationMask?
+        switch req {
+        case 0, 6, 8, 11: mask = .landscape
+        case 1, 7, 9, 12: mask = .portrait
+        default: mask = nil
+        }
+        guard let mask else { return }
+        let name = mask == .landscape ? "landscape" : "portrait"
+        for scene in UIApplication.shared.connectedScenes {
+            guard let ws = scene as? UIWindowScene else { continue }
+            ws.requestGeometryUpdate(
+                .iOS(interfaceOrientations: mask)) { _ in
+                TemplateBootLog.write(
+                    "orientation: applied=\(name) "
+                    + "result=error src=0a894934")
+            }
+            TemplateBootLog.write(
+                "orientation: applied=\(name) result=ok "
+                + "src=0a894934")
+            ws.keyWindow?.rootViewController?
+                .setNeedsUpdateOfSupportedInterfaceOrientations()
+        }
+    }
+
     private func handleStatus(_ newStatus: TemplateEngineStatus) {
         switch newStatus {
         case .ended:
             restartCount = Self.recentRestarts().count
             TemplateBootLog.write(
-                "ended: reason=shown restart=\(restartCount) limit=\(restartCount >= 3 ? 1 : 0) src=0e04bc77")
+                "ended: reason=shown restart=\(restartCount) limit=\(restartCount >= 3 ? 1 : 0) src=0a894934")
             status = .ended
         case .freezeRestart:
             // Auto restart is capped: 3 in 10 minutes, then the
@@ -219,7 +262,7 @@ struct ContainerTemplateApp: App {
             if Self.recentRestarts().count >= 3 {
                 restartCount = Self.recentRestarts().count
                 TemplateBootLog.write(
-                    "ended: reason=freeze-limit restart=\(restartCount) limit=1 src=0e04bc77")
+                    "ended: reason=freeze-limit restart=\(restartCount) limit=1 src=0a894934")
                 status = .ended
             } else {
                 restartGuest(auto: true)
@@ -235,7 +278,7 @@ struct ContainerTemplateApp: App {
         UserDefaults.standard.set(times, forKey: "endedRestartTimes")
         restartCount = times.count
         TemplateBootLog.write(
-            "ended: reason=\(auto ? "freeze" : "manual") restart=\(restartCount) limit=\(restartCount >= 3 ? 1 : 0) src=0e04bc77")
+            "ended: reason=\(auto ? "freeze" : "manual") restart=\(restartCount) limit=\(restartCount >= 3 ? 1 : 0) src=0a894934")
         status = .starting
         // Let the old engine finish stopping before relaunch.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
@@ -261,20 +304,25 @@ struct ContainerTemplateApp: App {
 /// W17：等待自动直挂的占位屏（模板等插件调宿主桥挂调试器，
 /// 挂好才 prewarm；失败或超时自动降级 AOT 继续启动）。
 struct TemplateWaitingJITView: View {
+    let started: Date
     var body: some View {
         VStack(spacing: 16) {
-            ProgressView()
-                .controlSize(.large)
-                .tint(Color(red: 0x12 / 255, green: 0x9A / 255,
-                            blue: 0x5B / 255))
-            VStack(spacing: 6) {
-                Text("正在获取 JIT…")
-                    .font(.headline)
-                Text("插件正在给本应用直挂调试器，挂好后自动启动。\n首次启动可能需要几秒；挂不上会自动降级继续。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
+            TimelineView(.periodic(from: started, by: 0.1)) { ctx in
+                let elapsed = ctx.date.timeIntervalSince(started)
+                let frac = min(0.95, elapsed
+                    / TemplateJITVerdict.waitTimeoutSeconds)
+                VStack(spacing: 8) {
+                    ProgressView(value: frac)
+                        .tint(Color(red: 0x12 / 255,
+                                    green: 0x9A / 255,
+                                    blue: 0x5B / 255))
+                    Text("正在打开… \(Int(frac * 100))%")
+                        .font(.headline)
+                }
             }
+            Text("挂不上会自动降级继续。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
             Text("安卓容器")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)

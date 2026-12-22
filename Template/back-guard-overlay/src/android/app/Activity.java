@@ -67,6 +67,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     private void each(Step s) { for (Application.ActivityLifecycleCallbacks c : callbacks()) s.on(c); }
     private boolean mPostCreate; private Bundle mPostCreateState;
     public final void huskCreate(Bundle state) {
+        husk.AppRunner.stage("activity-onCreate");
         // as Activity.attach: the activity is its inflater's private factory, after any the app sets (FragmentActivity makes
         // <fragment> and FragmentContainerView there)
         getLayoutInflater().setPrivateFactory(this);
@@ -91,6 +92,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         each(c -> c.onActivityPostCreated(this, state));
     }
     public final void huskStart() {
+        husk.AppRunner.stage("activity-onStart");
         each(c -> c.onActivityPreStarted(this));
         mCalled = false; onStart(); mStarted = true;
         fragmentHost(FragmentManager.HOST_STARTED);
@@ -100,6 +102,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     }
     public final void huskRestart() { onRestart(); }
     public final void huskResume() {
+        husk.AppRunner.stage("activity-onResume");
         each(c -> c.onActivityPreResumed(this));
         mCalled = false;
         onResume();
@@ -107,6 +110,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         fragmentHost(FragmentManager.HOST_RESUMED);
         onPostResume();
         each(c -> c.onActivityPostResumed(this));
+        husk.AppRunner.stage("activity-visible");
         if (mVisibleFromClient) makeVisible();
     }
     public final void huskPause() {

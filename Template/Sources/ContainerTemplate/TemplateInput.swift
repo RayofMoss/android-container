@@ -42,7 +42,7 @@ final class TemplateInput {
             if let m = note.object as? GCMouse { self?.attachMouse(m) }
         }
         TemplateBootLog.write(
-            "input: gamepad=1 preset=\(preset) controllers=\(GCController.controllers().count) src=0e04bc77")
+            "input: gamepad=1 preset=\(preset) controllers=\(GCController.controllers().count) src=0a894934")
     }
 
     private func key(_ code: Int32, _ down: Bool) {
@@ -83,7 +83,7 @@ final class TemplateInput {
         pad.rightThumbstick.valueChangedHandler = { [weak self] _, x, y in
             self?.stick("r", x: x, y: y)
         }
-        TemplateBootLog.write("input: controller connected src=0e04bc77")
+        TemplateBootLog.write("input: controller connected src=0a894934")
     }
 
     private func stick(_ id: String, x: Float, y: Float) {
@@ -106,7 +106,7 @@ final class TemplateInput {
             guard let self, let code = self.mapKey(keyCode) else { return }
             self.key(code, pressed)
         }
-        TemplateBootLog.write("input: keyboard connected src=0e04bc77")
+        TemplateBootLog.write("input: keyboard connected src=0a894934")
     }
 
     private func mapKey(_ k: GCKeyCode) -> Int32? {
@@ -156,6 +156,6 @@ final class TemplateInput {
             [weak self] _, _, pressed in
             if pressed { self?.key(4, true); self?.key(4, false) }
         }
-        TemplateBootLog.write("input: mouse connected src=0e04bc77")
+        TemplateBootLog.write("input: mouse connected src=0a894934")
     }
 }

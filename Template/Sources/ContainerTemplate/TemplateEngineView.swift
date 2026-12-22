@@ -72,6 +72,7 @@ struct TemplateLaunchConfig {
     /// w71：修改器默认关、去广告默认开（开关文件缺失时）。
     let modifierEnabled: Bool
     let adblockEnabled: Bool
+    let captureEnabled: Bool
     /// w71 三次划退（默认开；关=主页只停住震动不退出）。
     let tripleExitEnabled: Bool
     /// W43：容器 splits/ 里的分包。
@@ -140,7 +141,8 @@ struct TemplateLaunchConfig {
             + "root=\(v(["root"], false)) "
             + "modifier=\(v(["modifier"], false)) "
             + "adblock=\(v(["adblock"], true)) "
-            + "tripleExit=\(v(["tripleExit"], true)) src=0e04bc77")
+            + "capture=\(v(["capture"], false)) "
+            + "tripleExit=\(v(["tripleExit"], true)) src=0a894934")
         #else
         TemplateBootLog.write(
             "switches: gpu=\(v(["gpuRendering", "gpuCount"], true)) "
@@ -148,7 +150,7 @@ struct TemplateLaunchConfig {
             + "vsync120=\(v(["vsync120"], false)) "
             + "fpsOverlay=\(v(["fpsOverlay"], false)) "
             + "adblock=\(v(["adblock"], true)) "
-            + "tripleExit=\(v(["tripleExit"], true)) src=0e04bc77")
+            + "tripleExit=\(v(["tripleExit"], true)) src=0a894934")
         #endif
     }
 
@@ -216,7 +218,7 @@ struct TemplateLaunchConfig {
         #endif
         #if ANDROID_GEEK
         TemplateBootLog.write(
-            "privilege: shizuku=\(shizuku ? 1 : 0) root=\(root ? 1 : 0) src=0e04bc77")
+            "privilege: shizuku=\(shizuku ? 1 : 0) root=\(root ? 1 : 0) src=0a894934")
         #endif
         return (shizuku, root)
     }
@@ -233,10 +235,10 @@ struct TemplateLaunchConfig {
         let adblock = switchBool(json, ["adblock"]) ?? true
         #if ANDROID_GEEK
         TemplateBootLog.write(
-            "mod: enabled=\(modifier ? 1 : 0) src=0e04bc77")
+            "mod: enabled=\(modifier ? 1 : 0) src=0a894934")
         #endif
         TemplateBootLog.write(
-            "adblock: enabled=\(adblock ? 1 : 0) blocked=0 checked=0 src=0e04bc77")
+            "adblock: enabled=\(adblock ? 1 : 0) blocked=0 checked=0 src=0a894934")
         return (modifier, adblock)
     }
 
@@ -262,7 +264,7 @@ struct TemplateLaunchConfig {
         LocationHub.shared.virtual = locOn ? (lat, lng) : nil
         if locOn {
             TemplateBootLog.write(
-                "loc: lat=\(lat) lng=\(lng) src=0e04bc77")
+                "loc: lat=\(lat) lng=\(lng) src=0a894934")
         }
         #else
         apkcontainer_time_set(0, 0, 1)
@@ -348,6 +350,15 @@ struct TemplateLaunchConfig {
             rootEnabled: privilege.root,
             modifierEnabled: modAdblock.modifier,
             adblockEnabled: modAdblock.adblock,
+            captureEnabled: {
+                #if ANDROID_GEEK
+                return switchBool(
+                    switchJSON(dataDir: docs.path),
+                    ["capture"]) ?? false
+                #else
+                return false
+                #endif
+            }(),
             tripleExitEnabled: switchBool(
                 switchJSON(dataDir: docs.path),
                 ["tripleExit"]) ?? true,
@@ -735,6 +746,10 @@ final class TemplateMetalView: UIView, UIKeyInput,
     private var freezeStageDate = Date()
     private var inputsAtStage = 0
     private var freezeRestartSent = false
+    private var wasAppActive = true
+    private var reenterDate: Date?
+    private var reenterFrames: UInt = 0
+    private var reenterKicked = false
     private var pointers: [ObjectIdentifier: Int32] = [:]
     private var lastProfileLabel = ""
     // W44：帧率悬浮（开关开才建；不挡触摸）。w71 改回原样式
@@ -778,7 +793,7 @@ final class TemplateMetalView: UIView, UIKeyInput,
         link.add(to: .main, forMode: .common)
         displayLink = link
         TemplateBootLog.write(
-            "display-0e04bc77: maxFps=\(window?.screen.maximumFramesPerSecond ?? UIScreen.main.maximumFramesPerSecond) vsync120=\(vsync120 ? 1 : 0) linkRange=\(vsync120 ? "80to120" : "default")")
+            "display-0a894934: maxFps=\(window?.screen.maximumFramesPerSecond ?? UIScreen.main.maximumFramesPerSecond) vsync120=\(vsync120 ? 1 : 0) linkRange=\(vsync120 ? "80to120" : "default")")
     }
     @objc private func displayTick() { linkTicks += 1 }
     // W9：等满屏再启动——首次 layout 时窗口可能还是浮窗（多任务 toggle
@@ -935,7 +950,7 @@ final class TemplateMetalView: UIView, UIKeyInput,
         TemplateBootLog.write(
             "boot: stage=engine-start ms="
             + "\(Int(Date().timeIntervalSince(launchDate) * 1000))"
-            + " src=0e04bc77")
+            + " src=0a894934")
         isMultipleTouchEnabled = true
         backgroundColor = .black
         // W9：scale 取窗口屏 scale（退到 UIScreen.main.scale），不用
@@ -1038,6 +1053,16 @@ final class TemplateMetalView: UIView, UIKeyInput,
             }
         }
         apkcontainer_adblock_log_proof()
+        #if ANDROID_GEEK
+        // Geek capture: container HTTP stack only, HTTPS
+        // metadata only (see husk-tl-http.h).
+        (config.dataDir + "/capture.log").withCString {
+            apkcontainer_capture_set(config.captureEnabled, $0)
+        }
+        TemplateBootLog.write(
+            "capture: enabled=\(config.captureEnabled ? 1 : 0) "
+            + "scope=http-stack https=metadata src=0a894934")
+        #endif
         if config.modifierEnabled {
             var writable: UInt64 = 0
             _ = apkcontainer_mod_attach(&writable)
@@ -1330,7 +1355,7 @@ final class TemplateMetalView: UIView, UIKeyInput,
                 + "threads=\(perfThreads) top=\(perfTop) "
                 + "topCpu=\(perfTopCpu) fps=\(overlayFps) "
                 + "memMB=\(memMB) gpuEst=\(gpuEst) "
-                + "src=0e04bc77")
+                + "src=0a894934")
         }
         // Caliber on the label itself: 100% = one core,
         // device line is the whole-device share.
@@ -1352,7 +1377,7 @@ final class TemplateMetalView: UIView, UIKeyInput,
                 + "cpuDevice=\(cpuDevice) cores=\(cores) "
                 + "windowMs=\(windowMs) memMB=\(memMB) "
                 + "gpuEst=\(gpuEst) samples=\(perfSamples) "
-                + "src=0e04bc77")
+                + "src=0a894934")
         }
     }
 
@@ -1370,6 +1395,47 @@ final class TemplateMetalView: UIView, UIKeyInput,
         apkcontainer_java_watchdog_tick()
         let now = Date()
         let frames = apkcontainer_java_frames()
+        // Re-enter recovery: returning to an existing
+        // session (second entry) could sit black at 0 FPS
+        // with the guest still paused / surface not
+        // presenting. On inactive->active, unpause and
+        // prove frames advance within 1s; if stalled,
+        // kick pause/resume once to force present.
+        let appActive =
+            UIApplication.shared.applicationState == .active
+        if firstFrameLogged, appActive, !wasAppActive {
+            reenterDate = now
+            reenterFrames = frames
+            reenterKicked = false
+            apkcontainer_java_set_paused(false)
+            TemplateBootLog.write(
+                "reenter: resume swaps=\(frames) src=0a894934")
+        }
+        wasAppActive = appActive
+        if let since = reenterDate,
+           now.timeIntervalSince(since) >= 1.0 {
+            let advanced = frames >= reenterFrames
+                ? frames - reenterFrames : 0
+            if advanced > 0 {
+                TemplateBootLog.write(
+                    "reenter: first-frame result=ok advanced=\(advanced) src=0a894934")
+                reenterDate = nil
+            } else if !reenterKicked {
+                reenterKicked = true
+                reenterDate = now
+                TemplateBootLog.write(
+                    "reenter: first-frame result=stalled kick=pause-resume src=0a894934")
+                apkcontainer_java_set_paused(true)
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + 0.3) {
+                    apkcontainer_java_set_paused(false)
+                }
+            } else {
+                TemplateBootLog.write(
+                    "reenter: first-frame result=black-0fps src=0a894934")
+                reenterDate = nil
+            }
+        }
         samples.append((now, frames))
         // w71: retain 12s so swapsAgo(10) is reachable
         // (pruning at 10 deleted every age>=10 sample,
@@ -1413,8 +1479,9 @@ final class TemplateMetalView: UIView, UIKeyInput,
             firstFrameLogged = true
             let ms = Int(now.timeIntervalSince(launchDate) * 1000)
             TemplateBootLog.write("fps: 首帧已上屏 \(ms)ms（\(frames) 帧）")
+            tl_boot_stage_set("first-frame")
             TemplateBootLog.write(
-                "boot: stage=first-frame ms=\(ms) src=0e04bc77")
+                "boot: stage=first-frame ms=\(ms) src=0a894934")
             onStatus?(.running(firstFrameMs: ms))
         }
 
@@ -1475,7 +1542,7 @@ final class TemplateMetalView: UIView, UIKeyInput,
         let rate2 = swapsAgo(2)
         if freezeStage > 0, let r2 = rate2, r2 >= 20 {
             TemplateBootLog.write(
-                "freeze-recovered: stage=\(freezeStage) swaps=\(frames) rate2s=\(r2) src=0e04bc77")
+                "freeze-recovered: stage=\(freezeStage) swaps=\(frames) rate2s=\(r2) src=0a894934")
             freezeStage = 0
             inputsSinceAdvance = 0
         } else if firstFrameLogged, !stopCalled,
@@ -1486,7 +1553,7 @@ final class TemplateMetalView: UIView, UIKeyInput,
                 freezeStageDate = now
                 inputsAtStage = inputsSinceAdvance
                 TemplateBootLog.write(
-                    "freeze-detected: stage=1 action=redraw swaps=\(frames) rate3s=\(r3) inputs=\(inputs6s) src=0e04bc77")
+                    "freeze-detected: stage=1 action=redraw swaps=\(frames) rate3s=\(r3) inputs=\(inputs6s) src=0a894934")
                 apkcontainer_dump_stack()
                 apkcontainer_java_set_paused(true)
                 DispatchQueue.main.asyncAfter(
@@ -1495,12 +1562,17 @@ final class TemplateMetalView: UIView, UIKeyInput,
                 }
             } else if freezeStage == 1,
                       now.timeIntervalSince(freezeStageDate) >= 4,
-                      inputsSinceAdvance > inputsAtStage {
+                      inputsSinceAdvance > inputsAtStage,
+                      (swapsAgo(6) ?? 1) == 0 {
+                // Home recovery only when swaps truly
+                // stopped for 6s: a slow-but-moving app
+                // (rate3s<6) must not be navigated home
+                // under the user's fingers (Mihon).
                 freezeStage = 2
                 freezeStageDate = now
                 inputsAtStage = inputsSinceAdvance
                 TemplateBootLog.write(
-                    "freeze-detected: stage=2 action=home swaps=\(frames) rate3s=\(r3) inputs=\(inputs6s) src=0e04bc77")
+                    "freeze-detected: stage=2 action=home swaps=\(frames) rate3s=\(r3) inputs=\(inputs6s) src=0a894934")
                 apkcontainer_dump_stack()
                 apkcontainer_bring_home()
             } else if freezeStage == 2,
@@ -1515,7 +1587,7 @@ final class TemplateMetalView: UIView, UIKeyInput,
                 freezeStage = 3
                 freezeRestartSent = true
                 TemplateBootLog.write(
-                    "freeze-detected: stage=3 action=restart swaps=\(frames) rate3s=\(r3) inputs=\(inputs6s) src=0e04bc77")
+                    "freeze-detected: stage=3 action=restart swaps=\(frames) rate3s=\(r3) inputs=\(inputs6s) src=0a894934")
                 apkcontainer_dump_stack()
                 stopCalled = true
                 pollTimer?.invalidate()
@@ -1550,13 +1622,13 @@ final class TemplateMetalView: UIView, UIKeyInput,
                 endedGraceTicks += 1
                 if endedGraceTicks >= 12, !failureLogged { // 0.25s一tick仍3秒
                     failureLogged = true
-                    TemplateBootLog.write("ended: reason=crash-before-frame swaps=\(apkcontainer_java_frames()) src=0e04bc77")
+                    TemplateBootLog.write("ended: reason=crash-before-frame swaps=\(apkcontainer_java_frames()) src=0a894934")
                     TemplateBootLog.write("template: 启动失败：首帧前应用已结束（宽限 3 秒）")
                     finishEngine()
                     onStatus?(.failed("首帧前应用已结束"))
                 }
             } else if !stopCalled {
-                TemplateBootLog.write("ended: reason=guest-exit swaps=\(apkcontainer_java_frames()) src=0e04bc77")
+                TemplateBootLog.write("ended: reason=guest-exit swaps=\(apkcontainer_java_frames()) src=0a894934")
                 TemplateBootLog.write("template: 应用已结束")
                 finishEngine()
                 onStatus?(.ended)
@@ -1619,7 +1691,7 @@ final class TemplateMetalView: UIView, UIKeyInput,
         guard Self.tripleExitEnabled else {
             TemplateBootLog.write(
                 "back: hint count=\(count) "
-                + "tripleExit=0 src=0e04bc77")
+                + "tripleExit=0 src=0a894934")
             return
         }
         let en = config.flatMap {
@@ -1629,7 +1701,7 @@ final class TemplateMetalView: UIView, UIKeyInput,
             ? (en ? "Swipe once more to exit" : "再划一次退出")
             : (en ? "Swipe twice more to exit" : "再划两次退出")
         TemplateBootLog.write(
-            "back: hint count=\(count) src=0e04bc77")
+            "back: hint count=\(count) src=0a894934")
         let label = backHintLabel ?? {
             let l = UILabel()
             l.font = .systemFont(ofSize: 13, weight: .medium)
@@ -1743,7 +1815,7 @@ final class TemplateMetalView: UIView, UIKeyInput,
             + "render=\(Int(renderSize.width))x"
             + "\(Int(renderSize.height)) "
             + "fullscreen=\(isFullscreen ? 1 : 0) "
-            + "result=\(ok ? "ok" : "mismatch") src=0e04bc77")
+            + "result=\(ok ? "ok" : "mismatch") src=0a894934")
     }
 
     // MARK: - 左边缘右划返回（W4 接线、W20 再放宽、W21 振动反馈，分类器见 TemplateBackGesture）
@@ -1889,7 +1961,7 @@ func apkcontainerImeRequest(_ show: Int32, _ inputType: Int32,
 /// whole host process (and every session) down.
 func apkcontainerExitToGnoix(logExit: Bool = true) {
     if logExit {
-        TemplateBootLog.write("back: level=exit count=3 src=0e04bc77")
+        TemplateBootLog.write("back: level=exit count=3 src=0a894934")
     }
     let bridge: NSObject? = {
         guard let cls = NSClassFromString("GnoixMultitaskBridge")
@@ -1915,21 +1987,21 @@ func apkcontainerExitToGnoix(logExit: Bool = true) {
             if focused == nil {
                 TemplateBootLog.write(
                     "back: exit-open ok=1 "
-                    + "reason=bridge-minimize src=0e04bc77")
+                    + "reason=bridge-minimize src=0a894934")
                 TemplateBootLog.write(
                     "back: exit-closed ok=1 "
-                    + "reason=bridge-minimize src=0e04bc77")
+                    + "reason=bridge-minimize src=0a894934")
             } else {
                 bridge.perform(NSSelectorFromString(
                     "minimizeAllSessions"))
                 TemplateBootLog.write(
                     "back: exit-open ok=0 "
                     + "reason=bridge-minimize-still-focused "
-                    + "src=0e04bc77")
+                    + "src=0a894934")
                 TemplateBootLog.write(
                     "back: exit-closed ok=0 "
                     + "reason=bridge-minimize-still-focused "
-                    + "src=0e04bc77")
+                    + "src=0a894934")
             }
         }
         return
@@ -1937,17 +2009,17 @@ func apkcontainerExitToGnoix(logExit: Bool = true) {
     apkcontainer_host_write_handoff("ui", "", false, true)
     if apkcontainer_host_relaunch_direct() {
         TemplateBootLog.write(
-            "back: exit-open ok=1 reason=classic-ui src=0e04bc77")
+            "back: exit-open ok=1 reason=classic-ui src=0a894934")
         return
     }
     if let url = URL(string: "gnoix://ui") {
         UIApplication.shared.open(url, options: [:]) { ok in
             TemplateBootLog.write(
                 "back: exit-open ok=\(ok ? 1 : 0) "
-                + "reason=url-ui src=0e04bc77")
+                + "reason=url-ui src=0a894934")
         }
     } else {
         TemplateBootLog.write(
-            "back: exit-open ok=0 reason=no-route src=0e04bc77")
+            "back: exit-open ok=0 reason=no-route src=0a894934")
     }
 }

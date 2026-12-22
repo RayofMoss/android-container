@@ -51,6 +51,7 @@
 #include "include/core/SkFont.h"
 #include "include/core/SkTypeface.h"
 #include "include/effects/SkGradient.h"
+#include "include/effects/SkImageFilters.h"
 #include "include/ports/SkTypeface_mac.h"
 #include "include/gpu/ganesh/GrBackendSurface.h"
 #include "include/gpu/ganesh/GrContextOptions.h"
@@ -243,8 +244,8 @@ BmpCache &BC() { static BmpCache *c = new BmpCache(); return *c; }
  * pool, 4 entries / 32MiB). Version keying is identical, so a
  * re-recorded (version-bumped) bitmap can never hit stale. */
 BmpCache &BC_large() { static BmpCache *c = new BmpCache(); return *c; }
-constexpr size_t kBmpLargeMaxBytes = 64u << 20; /* W43: 32->64MiB, W42 large pool churned 38 inserts/0 hits */
-constexpr size_t kBmpLargeMaxEntries = 8; /* W43: 4->8 */
+constexpr size_t kBmpLargeMaxBytes = 128u << 20; /* manga pages ~13MiB each: 64MiB retained ~4, scrolling thrash */
+constexpr size_t kBmpLargeMaxEntries = 16;
 /* W40: W39 device (120 off) hit BOTH caps: 1024 entries /
  * 57MB, bmpEvict=306 bmpMiss=1349 bmpHit=1326 copy=135MB per
  * 1200 presents. Entries 1024->2048, bytes 64->96MiB. Large
@@ -552,8 +553,22 @@ SkPaint paint_from_slots(const int32_t *p, sk_sp<SkShader> shader) {
     if (p[P_CFMODE] >= 0)
         paint.setColorFilter(SkColorFilters::Blend((SkColor)(uint32_t)p[P_CFCOLOR],
                                                    blend_of(p[P_CFMODE])));
-    /* shadow（P_SHRAD>0）：2.1 量用量后定 imageFilter 实现，骨架不挂，
-     * 避免默默改变观感/成本（DESIGN §3 高风险项）。 */
+    /* Shadow layer -> DropShadow image filter (GPU).
+     * Android Paint.setShadowLayer radius converts to blur
+     * sigma as SkBlurMask::ConvertRadiusToSigma:
+     * 0.57735*radius + 0.5. Previously gated unsupported,
+     * which flushed the whole frame to CPU CG raster --
+     * RN lists with elevation/shadow hit it every frame
+     * (music app: directFrames stuck at 8, flush=22/30).
+     * Shadow color alpha multiplies as in Android. */
+    float shrad = paint_f(p, P_SHRAD);
+    if (shrad > 0 && std::isfinite(shrad)) {
+        float sigma = 0.57735f * shrad + 0.5f;
+        paint.setImageFilter(SkImageFilters::DropShadow(
+            paint_f(p, P_SHDX), paint_f(p, P_SHDY),
+            sigma, sigma,
+            (SkColor)(uint32_t)p[P_SHCOL], nullptr));
+    }
     return paint;
 }
 
@@ -1571,6 +1586,15 @@ extern "C" void skb_rec_draw_bitmap(skb_recorder *rec, const skb_bitmap_ref *bmp
     if (!bitmap_image(bmp, &img)) { rec_fail(rec, SKB_UNSUP_BITMAP); return; }
     SkPaint p = bitmap_paint(paint);
     SkSamplingOptions sampling = bitmap_sampling(paint);
+    /* Large page downscaled to screen: mipmap sampling so
+     * Ganesh does not fetch the full-res texture per frame. */
+    if (paint && (paint[P_FLAGS] & 2) && dst) {
+        float sw = src ? (src[2] - src[0]) : (float)bmp->w;
+        float dw = dst[2] - dst[0]; if (dw < 0) dw = -dw;
+        if (sw > 1024 && dw > 0 && dw < sw * 0.75f)
+            sampling = SkSamplingOptions(
+                SkFilterMode::kLinear, SkMipmapMode::kLinear);
+    }
     /* dst 负宽高 = 镜像翻转（主线 CG 负尺寸 DrawImage 同义）：
      * 归一化矩形 + 绕中心镜像变换。 */
     float dl = dst[0], dt = dst[1], dr = dst[2], db = dst[3];

@@ -16,7 +16,7 @@ import HuskEngine
 // jitWait 为真且交接新鲜时不立刻 prewarm，进等待态：轮询
 // CS_DEBUGGED 与插件写的 androidcontainer-jit-attached.json，
 // 任一成功信号出现后留 0.5 秒让守护循环就位再跑 verdict；
-// 收到失败文件立即降级 AOT；最多等 25 秒超时降级，绝不卡死。
+// 收到失败文件立即降级 AOT；最多等 12 秒超时降级，绝不卡死。
 // 等待期间把 CS_DEBUGGED 状态写进 androidcontainer-jit-status.json，
 // 插件据此判断宿主是否已自己挂上，避免重复 attach 顶掉宿主会话。
 // jitWait 为假（经典链/JIT 关/会话已在跑/宿主容器页直接启动）
@@ -32,9 +32,9 @@ enum TemplateJITVerdict {
     /// 子进程是扩展，jetsam 上限低，区大了反而先被杀。
     static let prewarmBytes = 256 * 1024 * 1024
 
-    /// 等待直挂的上限（秒）。隧道冷启动是秒级，25 秒足够；
-    /// 超时降级 AOT 启动，不无限等。
-    static let waitTimeoutSeconds = 25.0
+    /// 等待直挂的上限（秒）。无回环时插件根本不让等；
+    /// 有回环误判/桥卡住时最多等这么久就降级 AOT 启动。
+    static let waitTimeoutSeconds = 4.0
     /// 交接文件新鲜度上限（秒）：旧文件不触发等待。
     static let handoffFreshSeconds = 180.0
 
@@ -178,12 +178,15 @@ enum TemplateJITVerdict {
         let diskNeeded = json["diskJITNeeded"] as? Bool
         let wasRunning = json["wasRunning"] as? Bool ?? false
         let jitWait = json["jitWait"] as? Bool ?? false
+        let loopback = json["loopback"] as? Bool
         let requestID = json["requestID"] as? String ?? ""
         let time = json["time"] as? Double ?? 0
         TemplateBootLog.write(
-            "plugin: launch 多任务=\(multitask ? "开" : "关") JIT=\(jit ? "开" : "关") 链=\(chain == "multitask" ? "多任务" : "经典") 全局多任务=\(globalMultitask ? "开" : "关") 按应用多任务=\(word(multitaskOverride)) 全局JIT=\(globalJIT ? "开" : "关") 按应用JIT=\(word(jitOverride)) 桥=\(bridgeAvailable ? "有" : "无") JIT键=\(jitKeysState) 盘上JIT=\(diskWord(diskEnabled))/\(diskWord(diskNeeded)) 已运行=\(wasRunning ? "是" : "否") jitWait=\(jitWait ? "是" : "否") reqID=\(String(requestID.prefix(8)))")
+            "plugin: launch 多任务=\(multitask ? "开" : "关") JIT=\(jit ? "开" : "关") 链=\(chain == "multitask" ? "多任务" : "经典") 全局多任务=\(globalMultitask ? "开" : "关") 按应用多任务=\(word(multitaskOverride)) 全局JIT=\(globalJIT ? "开" : "关") 按应用JIT=\(word(jitOverride)) 桥=\(bridgeAvailable ? "有" : "无") JIT键=\(jitKeysState) 盘上JIT=\(diskWord(diskEnabled))/\(diskWord(diskNeeded)) 已运行=\(wasRunning ? "是" : "否") jitWait=\(jitWait ? "是" : "否") loopback=\(loopback == nil ? "未测" : (loopback! ? "有" : "无")) jit=\(jitWait ? "挂" : "跳过") reqID=\(String(requestID.prefix(8)))")
+        // 无回环绝不等待（插件已判定，这里兜底旧交接）。
         let shouldWait = jitWait && multitask && jit
             && chain == "multitask" && !requestID.isEmpty
+            && loopback != false
         return LaunchDecision(jitWait: shouldWait,
                               requestID: requestID, time: time)
     }

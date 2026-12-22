@@ -84,14 +84,14 @@ struct TemplateModifierOverlay: View {
         TemplateBootLog.write(
             "mod: form=expand edge="
             + (edgeLeft ? "left" : "right")
-            + " radius=16 springMs=360 damping=0.76 src=0e04bc77")
+            + " radius=16 springMs=360 damping=0.76 src=0a894934")
     }
 
     private func logFormCollapse() {
         TemplateBootLog.write(
             "mod: form=collapse edge="
             + (edgeLeft ? "left" : "right")
-            + " radius=16 durationMs=190 src=0e04bc77")
+            + " radius=16 durationMs=190 src=0a894934")
     }
 
     /// w71 PiP probe (assessment only, no PiP window yet):
@@ -107,7 +107,7 @@ struct TemplateModifierOverlay: View {
             .isPictureInPictureSupported() ? 1 : 0
         TemplateBootLog.write(
             "mod: pip=probe supported=\(supported) "
-            + "reason=host-owns-session-pip src=0e04bc77")
+            + "reason=host-owns-session-pip src=0a894934")
     }
 
     /// Icon centre = (w-44+offset.width, h*0.62+offset.height).
@@ -160,7 +160,7 @@ struct TemplateModifierOverlay: View {
         TemplateBootLog.write(
             "mod: restore=1 edge="
             + (edgeLeft ? "left" : "right")
-            + " x=\(Int(targetX)) src=0e04bc77")
+            + " x=\(Int(targetX)) src=0a894934")
         logFormExpand()
     }
 
@@ -183,7 +183,7 @@ struct TemplateModifierOverlay: View {
                             }
                             TemplateBootLog.write(
                                 "mod: minimize=0 close=1 "
-                                + "src=0e04bc77")
+                                + "src=0a894934")
                             logFormCollapse()
                         },
                         onMinimize: {
@@ -207,7 +207,7 @@ struct TemplateModifierOverlay: View {
                                 "mod: minimize=1 edge="
                                 + (edgeLeft ? "left" : "right")
                                 + " x=\(Int(targetX)) "
-                                + "y=\(Int(cy)) src=0e04bc77")
+                                + "y=\(Int(cy)) src=0a894934")
                             logFormCollapse()
                             logPiPProbe()
                         },
@@ -218,7 +218,7 @@ struct TemplateModifierOverlay: View {
                                 TemplateBootLog.write(
                                     "mod: drag=panel-start "
                                     + "n=\(panelDragCount) "
-                                    + "src=0e04bc77")
+                                    + "src=0a894934")
                             }
                             panelOffset = clampedPanel(
                                 CGSize(
@@ -240,7 +240,7 @@ struct TemplateModifierOverlay: View {
                                     "mod: drag=panel-end "
                                     + "n=\(panelDragCount) "
                                     + "x=\(Int(cx)) "
-                                    + "y=\(Int(cy)) src=0e04bc77")
+                                    + "y=\(Int(cy)) src=0a894934")
                             }
                         })
                     .frame(maxWidth: min(geo.size.width - 24, 420),
@@ -337,11 +337,11 @@ struct TemplateModifierOverlay: View {
                         .switchJSON(dataDir: dataDir)?[
                             "language"] as? String) == "en"
                     TemplateBootLog.write(
-                        "mod: idle=1 freeze=0 poll=0 src=0e04bc77")
+                        "mod: idle=1 freeze=0 poll=0 src=0a894934")
                     TemplateBootLog.write(
                         "mod: form=bead radius=16 border=0.75 "
                         + "shadow=14 alpha=0.80 "
-                        + "passthrough=1 src=0e04bc77")
+                        + "passthrough=1 src=0a894934")
                 }
                 .gesture(DragGesture(
                     minimumDistance: 0,
@@ -362,7 +362,7 @@ struct TemplateModifierOverlay: View {
                                 restoreFromBead(in: geo.size)
                                 TemplateBootLog.write(
                                     "mod: tap n=\(tapCount) "
-                                    + "open=1 src=0e04bc77")
+                                    + "open=1 src=0a894934")
                                 return
                             }
                         }
@@ -375,7 +375,7 @@ struct TemplateModifierOverlay: View {
                             dragCount += 1
                             TemplateBootLog.write(
                                 "mod: drag=start "
-                                + "n=\(dragCount) src=0e04bc77")
+                                + "n=\(dragCount) src=0a894934")
                         }
                         if dragging {
                             offset = clamped(CGSize(
@@ -422,14 +422,14 @@ struct TemplateModifierOverlay: View {
                                 + "snap=\(left ? "left" : "right") "
                                 + "edge=\(left ? "left" : "right") "
                                 + "x=\(Int(targetX)) "
-                                + "y=\(Int(cy)) src=0e04bc77")
+                                + "y=\(Int(cy)) src=0a894934")
                             TemplateBootLog.write(
                                 "mod: snap="
                                 + (left ? "left" : "right")
                                 + " edge="
                                 + (left ? "left" : "right")
                                 + " x=\(Int(targetX)) "
-                                + "y=\(Int(cy)) src=0e04bc77")
+                                + "y=\(Int(cy)) src=0a894934")
                             if minimized { logFormCollapse() }
                         } else {
                             tapCount += 1
@@ -449,7 +449,7 @@ struct TemplateModifierOverlay: View {
                             TemplateBootLog.write(
                                 "mod: tap n=\(tapCount) "
                                 + "open=\(open ? 1 : 0) "
-                                + "src=0e04bc77")
+                                + "src=0a894934")
                         }
                     })
             }
@@ -476,7 +476,7 @@ struct TemplateModifierOverlay: View {
                     "mod: form=clamp w=\(Int(size.width)) "
                     + "h=\(Int(size.height)) edge="
                     + (edgeLeft ? "left" : "right")
-                    + " x=\(Int(x)) y=\(Int(y)) src=0e04bc77")
+                    + " x=\(Int(x)) y=\(Int(y)) src=0a894934")
             }
         }
     }

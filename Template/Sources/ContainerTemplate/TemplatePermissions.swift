@@ -246,7 +246,7 @@ enum TemplatePermissions {
                 + "bluetooth=%d req=%d grant=%d deny=%d locFix=%d "
                 + "notifPosted=%d micSamples=%lld photo=%d pick=%d "
                 + "btState=%d btFound=%d btConn=%d btGatt=%d "
-                + "ctQuery=%d ctRows=%d ctWrite=%d calendarBit=%d src=0e04bc77",
+                + "ctQuery=%d ctRows=%d ctWrite=%d calendarBit=%d src=0a894934",
             currentMask(), status(kind: 0), status(kind: 1),
             status(kind: 2), status(kind: 3), status(kind: 4),
             status(kind: 5), status(kind: 6), status(kind: 8),
@@ -313,7 +313,7 @@ final class LocationHub: NSObject, CLLocationManagerDelegate {
             TemplatePermissions.bump(\.locFixCount)
             TemplateBootLog.write(
                 "loc: lat=\(v.lat) lng=\(v.lng) "
-                + "count=\(virtualCount) src=0e04bc77")
+                + "count=\(virtualCount) src=0a894934")
             return [v.lat, v.lng, 5, 0, 0, 0,
                     Date().timeIntervalSince1970 * 1000]
         }
@@ -588,7 +588,7 @@ final class BluetoothHub: NSObject, CBCentralManagerDelegate,
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         emit("state|\(central.state.rawValue)")
         TemplateBootLog.write(
-            "bt: state=\(central.state.rawValue) auth=\(CBManager.authorization.rawValue) src=0e04bc77")
+            "bt: state=\(central.state.rawValue) auth=\(CBManager.authorization.rawValue) src=0a894934")
         if central.state != .unknown { finishWaiter() }
         if central.state == .poweredOn {
             if let scan = pendingScan {
@@ -628,7 +628,7 @@ final class BluetoothHub: NSObject, CBCentralManagerDelegate,
             } else {
                 self.emit("scanFailed|2")
                 TemplateBootLog.write(
-                    "bt: scan 失败 state=\(central.state.rawValue) src=0e04bc77")
+                    "bt: scan 失败 state=\(central.state.rawValue) src=0a894934")
             }
         }
         return 1
@@ -638,7 +638,7 @@ final class BluetoothHub: NSObject, CBCentralManagerDelegate,
         central?.scanForPeripherals(
             withServices: services,
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: dup])
-        TemplateBootLog.write("bt: scan 开始 src=0e04bc77")
+        TemplateBootLog.write("bt: scan 开始 src=0a894934")
     }
 
     func stopScan() -> Int32 {
@@ -713,7 +713,7 @@ final class BluetoothHub: NSObject, CBCentralManagerDelegate,
             TemplatePermissions.bump(\.btFoundCount)
             TemplateBootLog.write(
                 "bt: found addr=\(addr) name=\(name) rssi=\(RSSI.intValue) "
-                    + "found=\(TemplatePermissions.btFoundCount) src=0e04bc77")
+                    + "found=\(TemplatePermissions.btFoundCount) src=0a894934")
         }
         emit("scan|\(addr)|\(RSSI.intValue)|\(Self.b64(name))|"
             + "\(Self.hex(Self.advBytes(advertisementData, name: name)))|"
@@ -737,7 +737,7 @@ final class BluetoothHub: NSObject, CBCentralManagerDelegate,
             guard let p = self.lookup(addr) else {
                 self.emit("conn|\(addr.uppercased())|0|257")
                 TemplateBootLog.write(
-                    "bt: connect 找不到设备 addr=\(addr) src=0e04bc77")
+                    "bt: connect 找不到设备 addr=\(addr) src=0a894934")
                 return
             }
             p.delegate = self
@@ -761,7 +761,7 @@ final class BluetoothHub: NSObject, CBCentralManagerDelegate,
         let addr = remember(peripheral)
         TemplatePermissions.bump(\.btConnectCount)
         TemplateBootLog.write(
-            "bt: connected addr=\(addr) conn=\(TemplatePermissions.btConnectCount) src=0e04bc77")
+            "bt: connected addr=\(addr) conn=\(TemplatePermissions.btConnectCount) src=0a894934")
         emit("conn|\(addr)|2|0")
         TemplatePermissions.logProof()
     }
@@ -771,7 +771,7 @@ final class BluetoothHub: NSObject, CBCentralManagerDelegate,
                         error: Error?) {
         let addr = remember(peripheral)
         TemplateBootLog.write(
-            "bt: connect 失败 addr=\(addr) \(error?.localizedDescription ?? "") src=0e04bc77")
+            "bt: connect 失败 addr=\(addr) \(error?.localizedDescription ?? "") src=0a894934")
         emit("conn|\(addr)|0|257")
     }
 
@@ -779,7 +779,7 @@ final class BluetoothHub: NSObject, CBCentralManagerDelegate,
                         didDisconnectPeripheral peripheral: CBPeripheral,
                         error: Error?) {
         let addr = remember(peripheral)
-        TemplateBootLog.write("bt: disconnected addr=\(addr) src=0e04bc77")
+        TemplateBootLog.write("bt: disconnected addr=\(addr) src=0a894934")
         emit("conn|\(addr)|0|\(error == nil ? 0 : 257)")
         TemplatePermissions.logProof()
     }
@@ -846,7 +846,7 @@ final class BluetoothHub: NSObject, CBCentralManagerDelegate,
         TemplatePermissions.bump(\.btGattCount)
         TemplateBootLog.write(
             "bt: services addr=\(addr) chars=\(entries.count) "
-                + "gatt=\(TemplatePermissions.btGattCount) src=0e04bc77")
+                + "gatt=\(TemplatePermissions.btGattCount) src=0a894934")
         emit("services|\(addr)|0|\(entries.joined(separator: ";"))")
         TemplatePermissions.logProof()
     }
@@ -1125,7 +1125,7 @@ final class BluetoothHub: NSObject, CBCentralManagerDelegate,
     func peripheralManagerDidStartAdvertising(
         _ peripheral: CBPeripheralManager, error: Error?) {
         TemplateBootLog.write(
-            "bt: advertise \(error == nil ? "开始" : "失败") src=0e04bc77")
+            "bt: advertise \(error == nil ? "开始" : "失败") src=0a894934")
         emit("adv|\(error == nil ? 0 : 4)")
     }
 }
@@ -1205,7 +1205,7 @@ final class ContactsHub {
     /// 全联系人 JSON；拒绝授权返回 nil（客侧空游标）。
     func fetchJSON() -> String? {
         guard ensureAccess() else {
-            TemplateBootLog.write("contacts: 授权拒绝，返回空 src=0e04bc77")
+            TemplateBootLog.write("contacts: 授权拒绝，返回空 src=0a894934")
             TemplatePermissions.logProof()
             return nil
         }
@@ -1273,7 +1273,7 @@ final class ContactsHub {
             }
         } catch {
             TemplateBootLog.write(
-                "contacts: 读取失败 \(error.localizedDescription) src=0e04bc77")
+                "contacts: 读取失败 \(error.localizedDescription) src=0a894934")
             return nil
         }
         TemplatePermissions.bump(\.ctQueryCount)
@@ -1281,7 +1281,7 @@ final class ContactsHub {
         TemplateBootLog.write(
             "contacts: query rows=\(rows.count) "
                 + "ctQuery=\(TemplatePermissions.ctQueryCount) "
-                + "ctRows=\(TemplatePermissions.ctRowCount) src=0e04bc77")
+                + "ctRows=\(TemplatePermissions.ctRowCount) src=0a894934")
         TemplatePermissions.logProof()
         guard let data = try? JSONSerialization.data(withJSONObject: rows)
         else { return "[]" }
@@ -1368,14 +1368,14 @@ final class ContactsHub {
             try store.execute(request)
         } catch {
             TemplateBootLog.write(
-                "contacts: 写入失败 \(error.localizedDescription) src=0e04bc77")
+                "contacts: 写入失败 \(error.localizedDescription) src=0a894934")
             return -1
         }
         if numeric < 0 { numeric = numericId(for: contact.identifier) }
         TemplatePermissions.bump(\.ctWriteCount)
         TemplateBootLog.write(
             "contacts: save id=\(numeric) "
-                + "ctWrite=\(TemplatePermissions.ctWriteCount) src=0e04bc77")
+                + "ctWrite=\(TemplatePermissions.ctWriteCount) src=0a894934")
         TemplatePermissions.logProof()
         return Int32(numeric)
     }
@@ -1394,13 +1394,13 @@ final class ContactsHub {
             try store.execute(request)
         } catch {
             TemplateBootLog.write(
-                "contacts: 删除失败 \(error.localizedDescription) src=0e04bc77")
+                "contacts: 删除失败 \(error.localizedDescription) src=0a894934")
             return 0
         }
         TemplatePermissions.bump(\.ctWriteCount)
         TemplateBootLog.write(
             "contacts: delete id=\(id) "
-                + "ctWrite=\(TemplatePermissions.ctWriteCount) src=0e04bc77")
+                + "ctWrite=\(TemplatePermissions.ctWriteCount) src=0a894934")
         TemplatePermissions.logProof()
         return 1
     }

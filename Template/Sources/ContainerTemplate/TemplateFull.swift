@@ -15,7 +15,7 @@ import HuskEngine
 
 // TemplateFull — guest full-feature bridge (internal w71).
 // One JSON op channel (husk.Full -> apkcontainer_full_call).
-// Counters count delivered results only; proof line src=0e04bc77.
+// Counters count delivered results only; proof line src=0a894934.
 enum TemplateFull {
     static var calRows = 0, calWrites = 0
     static var speechResults = 0, speechErrors = 0
@@ -55,7 +55,7 @@ enum TemplateFull {
                 + "docPick=%d docCreate=%d clipSet=%d clipGet=%d "
                 + "clipChanged=%d notifAct=%d notifActPosted=%d "
                 + "btSrv=%d advDropped=%d input=%d status=%d "
-                + "localNet=%d tracking=%d src=0e04bc77",
+                + "localNet=%d tracking=%d src=0a894934",
             calRows, calWrites, speechResults, speechErrors,
             bioOk, bioFail, mediaRows, mediaExports,
             camFrames, camPhotos, recDone, videoDone, shareDone,
@@ -140,6 +140,9 @@ enum TemplateFull {
             return json(["ok": 1])
         case "speechCancel": SpeechHub.shared.stop(final: false)
             return json(["ok": 1])
+        case "ttsSpeak": return TtsHub.shared.speak(a)
+        case "ttsStop": TtsHub.shared.stop()
+            return json(["ok": 1])
         case "biometric": return biometric(a)
         case "mediaFetch": return MediaHub.shared.fetch(a)
         case "mediaExport": return MediaHub.shared.export(a)
@@ -168,7 +171,7 @@ enum TemplateFull {
         case "advDropped":
             add(\.advDropped, max(int(a, "count"), 1))
             TemplateBootLog.write(
-                "bt: advertise manufacturer/service data dropped by iOS advDropped=\(advDropped) src=0e04bc77")
+                "bt: advertise manufacturer/service data dropped by iOS advDropped=\(advDropped) src=0a894934")
             logProof()
             return json(["ok": 1, "dropped": advDropped])
         case "gamepadStatus":
@@ -312,7 +315,7 @@ enum TemplateFull {
                 // Denied local-network access surfaces as DNS/policy error.
                 localNetStatus = 2
                 TemplateBootLog.write(
-                    "full: localNet probe failed \(e) status=2 src=0e04bc77")
+                    "full: localNet probe failed \(e) status=2 src=0a894934")
             default: break
             }
             if !finished, localNetStatus != 0 {
@@ -576,6 +579,71 @@ final class SpeechHub {
         if final { task?.finish() } else { task?.cancel() }
         task = nil; request = nil
         TemplateFull.enqueue(["type": "speech", "event": "end"])
+    }
+}
+
+
+// MARK: - Text to speech (AVSpeechSynthesizer)
+final class TtsHub: NSObject, AVSpeechSynthesizerDelegate {
+    static let shared = TtsHub()
+    private let synth = AVSpeechSynthesizer()
+    private var ids: [ObjectIdentifier: String] = [:]
+    private var speakCount = 0, doneCount = 0
+    override init() {
+        super.init()
+        synth.delegate = self
+    }
+    func speak(_ a: [String: Any]) -> String {
+        let text = TemplateFull.str(a, "text")
+        guard !text.isEmpty else {
+            return TemplateFull.json(["ok": 0, "error": -8])
+        }
+        if TemplateFull.bool(a, "flush") {
+            synth.stopSpeaking(at: .immediate)
+        }
+        let utterance = AVSpeechUtterance(string: text)
+        let lang = TemplateFull.str(a, "lang")
+        utterance.voice = AVSpeechSynthesisVoice(
+            language: lang.isEmpty ? "zh-CN" : lang)
+            ?? AVSpeechSynthesisVoice(language: "zh-CN")
+        let rate = (a["rate"] as? NSNumber)?.floatValue ?? 1
+        utterance.rate = min(max(
+            AVSpeechUtteranceDefaultSpeechRate * rate,
+            AVSpeechUtteranceMinimumSpeechRate),
+            AVSpeechUtteranceMaximumSpeechRate)
+        let pitch = (a["pitch"] as? NSNumber)?.floatValue ?? 1
+        utterance.pitchMultiplier = min(max(pitch, 0.5), 2.0)
+        ids[ObjectIdentifier(utterance)] =
+            TemplateFull.str(a, "utteranceId")
+        speakCount += 1
+        TemplateBootLog.write(
+            "tts: speak count=\(speakCount) done=\(doneCount) "
+            + "result=ok src=0a894934")
+        DispatchQueue.main.async { self.synth.speak(utterance) }
+        return TemplateFull.json(["ok": 1])
+    }
+    func stop() {
+        synth.stopSpeaking(at: .immediate)
+    }
+    func speechSynthesizer(
+        _ synthesizer: AVSpeechSynthesizer,
+        didFinish utterance: AVSpeechUtterance) {
+        doneCount += 1
+        let id = ids.removeValue(
+            forKey: ObjectIdentifier(utterance)) ?? ""
+        TemplateBootLog.write(
+            "tts: done count=\(doneCount) speak=\(speakCount) "
+            + "src=0a894934")
+        TemplateFull.enqueue(
+            ["type": "tts", "utteranceId": id, "error": 0])
+    }
+    func speechSynthesizer(
+        _ synthesizer: AVSpeechSynthesizer,
+        didCancel utterance: AVSpeechUtterance) {
+        let id = ids.removeValue(
+            forKey: ObjectIdentifier(utterance)) ?? ""
+        TemplateFull.enqueue(
+            ["type": "tts", "utteranceId": id, "error": 0])
     }
 }
 
@@ -1272,7 +1340,7 @@ func apkcontainerHostOpenUrl(_ url: UnsafePointer<CChar>) {
                 view.showBackHint(count: count)
             } else {
                 TemplateBootLog.write(
-                    "back: hint count=\(count) view=0 src=0e04bc77")
+                    "back: hint count=\(count) view=0 src=0a894934")
             }
         }
         return
@@ -1287,7 +1355,7 @@ func apkcontainerHostOpenUrl(_ url: UnsafePointer<CChar>) {
             } else {
                 TemplateBootLog.write(
                     "back: exit-suppressed tripleExit=0 "
-                    + "src=0e04bc77")
+                    + "src=0a894934")
             }
         }
         return
@@ -1295,7 +1363,7 @@ func apkcontainerHostOpenUrl(_ url: UnsafePointer<CChar>) {
     DispatchQueue.main.async {
         if let u = URL(string: s) { UIApplication.shared.open(u) }
     }
-    TemplateBootLog.write("full: openUrl \(s.prefix(80)) src=0e04bc77")
+    TemplateBootLog.write("full: openUrl \(s.prefix(80)) src=0a894934")
 }
 
 @_cdecl("apkcontainer_host_share")
