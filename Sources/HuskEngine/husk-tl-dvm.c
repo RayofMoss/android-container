@@ -2440,7 +2440,7 @@ bool tl_dvm_load_natives(const char *libdir)
     /* w71 proof line: the w67 device crash (libcore natives did
        not load -> System failed to initialise -> crash before
        first frame) must be judgeable from one line. */
-    tl_log_line("libcore: natives=%d/3 systemInit=%s src=0e04bc77",
+    tl_log_line("libcore: natives=%d/3 systemInit=%s src=0a894934",
                 natives_loaded, system_init ? "ok" : "fail");
     dvm_current_thread();
     return ok && system_init;

@@ -19,6 +19,113 @@ bool apkcontainer_adblock_should_block_host(const char *host);
 }
 @end
 
+
+/* Geek capture (default off, see husk-tl-http.h). Records
+ * only requests that go through this container HTTP stack
+ * (Java HttpURLConnection path). HTTPS: metadata only --
+ * method/url/status/ms/bytes + header names, no values, no
+ * body, no decryption claim. HTTP: headers recorded with
+ * Authorization/Cookie/Set-Cookie values redacted. Native
+ * socket/TLS traffic that bypasses this stack is not seen;
+ * certificate-pinned apps stay opaque. File capped: at
+ * 4MB it truncates and starts over (note line written). */
+static bool g_capture_on;
+static char g_capture_path[1024];
+static NSLock *g_capture_lock;
+
+void apkcontainer_capture_set(bool on, const char *path)
+{
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ g_capture_lock = [NSLock new]; });
+    [g_capture_lock lock];
+    g_capture_on = on && path && path[0];
+    if (path) snprintf(g_capture_path, sizeof(g_capture_path),
+                       "%s", path);
+    [g_capture_lock unlock];
+}
+
+bool apkcontainer_capture_enabled(void) { return g_capture_on; }
+
+static bool capture_sensitive(const char *name)
+{
+    return name && (!strcasecmp(name, "authorization") ||
+                    !strcasecmp(name, "cookie") ||
+                    !strcasecmp(name, "set-cookie") ||
+                    !strcasecmp(name, "proxy-authorization"));
+}
+
+static void capture_record(const tl_http_request *req,
+                           const tl_http_response *out,
+                           bool ok, double ms)
+{
+    if (!g_capture_on || !req || !req->url) return;
+    @autoreleasepool {
+        NSString *url = @(req->url);
+        BOOL https = [url.lowercaseString hasPrefix:@"https:"];
+        NSMutableString *line = [NSMutableString stringWithFormat:
+            @"capture: ts=%lld method=%s url=%@ status=%d "
+            @"ms=%.0f reqBytes=%zu respBytes=%zu error=%d%@\n",
+            (long long)([[NSDate date] timeIntervalSince1970] * 1000),
+            req->method && req->method[0] ? req->method : "GET",
+            url, ok ? out->status : 0, ms, req->body_len,
+            ok ? out->body_len : (size_t)0,
+            ok ? 0 : out->error,
+            https ? @" https=metadata" : @""];
+        if (https) {
+            NSMutableArray *names = [NSMutableArray array];
+            for (int i = 0; i < req->nheaders; i++)
+                if (req->header_names[i])
+                    [names addObject:@(req->header_names[i])];
+            [line appendFormat:@"  > headers=%@\n",
+             [names componentsJoinedByString:@","]];
+            names = [NSMutableArray array];
+            if (ok) for (int i = 1; i < out->nheaders; i++)
+                if (out->header_names[i])
+                    [names addObject:@(out->header_names[i])];
+            [line appendFormat:@"  < headers=%@\n",
+             [names componentsJoinedByString:@","]];
+        } else {
+            for (int i = 0; i < req->nheaders; i++) {
+                if (!req->header_names[i]) continue;
+                [line appendFormat:@"  > %s: %s\n",
+                 req->header_names[i],
+                 capture_sensitive(req->header_names[i])
+                     ? "***" : (req->header_values[i] ?: "")];
+            }
+            if (ok) for (int i = 1; i < out->nheaders; i++) {
+                if (!out->header_names[i]) continue;
+                [line appendFormat:@"  < %s: %s\n",
+                 out->header_names[i],
+                 capture_sensitive(out->header_names[i])
+                     ? "***" : (out->header_values[i] ?: "")];
+            }
+        }
+        [g_capture_lock lock];
+        NSString *path = @(g_capture_path);
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSDictionary *attrs = [fm attributesOfItemAtPath:path
+                                                   error:nil];
+        if ([attrs fileSize] > 4 * 1024 * 1024) {
+            [@"capture: truncated (4MB cap)\n"
+                writeToFile:path atomically:YES
+                   encoding:NSUTF8StringEncoding error:nil];
+        }
+        NSFileHandle *h = [NSFileHandle
+            fileHandleForWritingAtPath:path];
+        if (!h) {
+            [fm createFileAtPath:path contents:nil attributes:nil];
+            h = [NSFileHandle fileHandleForWritingAtPath:path];
+        }
+        if (h) {
+            [h seekToEndOfFile];
+            [h writeData:[line dataUsingEncoding:
+                          NSUTF8StringEncoding]];
+            [h closeFile];
+        }
+        [g_capture_lock unlock];
+    }
+}
+
 static NSURLSession *shared_session(void)
 {
     static NSURLSession *session;
@@ -115,7 +222,10 @@ bool tl_http_perform(const tl_http_request *req, tl_http_response *out)
     bool ok = false;
     for (int hops = 0; ; hops++) {
         if (hops) tl_http_response_free(out);            /* the answer to the redirect it is about to follow */
+        NSDate *cap_t0 = g_capture_on ? [NSDate date] : nil;
         ok = perform_once(&cur, out);
+        if (cap_t0) capture_record(&cur, out, ok,
+            -[cap_t0 timeIntervalSinceNow] * 1000.0);
         if (!ok || !req->follow_redirects || hops >= 10) break;
         int st = out->status;
         if (st != 301 && st != 302 && st != 303 && st != 307 && st != 308) break;

@@ -2536,8 +2536,20 @@ bool tl_framework_static_get(tl_dex_context *ctx, const tl_dex_field *f, tl_dex_
     (void)ctx;
     if (!f || !f->owner || !f->name || !out) return false;
     out->raw66 = 0;
-    if (!strcmp(f->owner, "Landroid/os/Build$VERSION;") && !strcmp(f->name, "SDK_INT")) {
-        out->i = 34;
+    if (!strcmp(f->owner, "Landroid/os/Build$VERSION;")
+        && (!strcmp(f->name, "SDK_INT")
+            || !strcmp(f->name, "SDK_INT_FULL")
+            || !strcmp(f->name, "RESOURCES_SDK_INT")
+            || !strcmp(f->name, "DEVICE_INITIAL_SDK_INT"))) {
+        /* API 37 (Android 17): level raised per owner
+         * decision; API 35-37 surface is shim/stub grade,
+         * not full -- see REPORT coverage note. */
+        out->i = 37;
+        return true;
+    }
+    if (!strcmp(f->owner, "Landroid/os/Build$VERSION_CODES;")
+        && !strcmp(f->name, "CINNAMON_BUN")) {
+        out->i = 37;
         return true;
     }
     return false;

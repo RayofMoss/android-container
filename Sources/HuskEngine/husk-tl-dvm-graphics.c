@@ -1274,7 +1274,54 @@ static CFStringRef cfstr(jobj *s, int start, int end)
     return CFStringCreateWithCharacters(NULL, u + start, end - start);
 }
 
-static CTLineRef make_line(CFStringRef str, const int32_t *p, gface *g)
+/* CTLine cache: list rows re-measure/re-draw the same
+ * strings every traversal; CoreText shaping per call was
+ * main-thread cost inside travMs (uncat share). Keyed by
+ * face + quantized size + letter-spacing + string content
+ * (color/align/scaleX are not baked into the line).
+ * Caller releases, as before. */
+static CTLineRef make_line_uncached(CFStringRef str,
+                                    const int32_t *p, gface *g);
+static CTLineRef make_line(CFStringRef str, const int32_t *p,
+                           gface *g)
+{
+    static struct {
+        gface *g; int q; int32_t ls; CFStringRef s;
+        CTLineRef line;
+    } cache[512];
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    float size = pf(p, P_TEXTSIZE);
+    if (!(size > 0)) size = 12;
+    if (size > 1024) size = 1024;
+    int q = (int)lrintf(size * 8);
+    unsigned h = ((unsigned)CFHash(str) * 2654435761u ^
+                  (unsigned)(uintptr_t)g * 40503u ^
+                  (unsigned)q * 65599u ^
+                  (unsigned)p[P_LSPACE]) % 512;
+    pthread_mutex_lock(&lock);
+    if (cache[h].line && cache[h].g == g && cache[h].q == q &&
+        cache[h].ls == p[P_LSPACE] &&
+        CFEqual(cache[h].s, str)) {
+        CTLineRef line = cache[h].line;
+        CFRetain(line);
+        pthread_mutex_unlock(&lock);
+        return line;
+    }
+    pthread_mutex_unlock(&lock);
+    CTLineRef line = make_line_uncached(str, p, g);
+    pthread_mutex_lock(&lock);
+    if (cache[h].line) CFRelease(cache[h].line);
+    if (cache[h].s) CFRelease(cache[h].s);
+    cache[h].g = g; cache[h].q = q; cache[h].ls = p[P_LSPACE];
+    cache[h].s = CFStringCreateCopy(NULL, str);
+    cache[h].line = line;
+    CFRetain(line);
+    pthread_mutex_unlock(&lock);
+    return line;
+}
+
+static CTLineRef make_line_uncached(CFStringRef str,
+                                    const int32_t *p, gface *g)
 {
     CTFontRef f = sized(g, pf(p, P_TEXTSIZE));
     float ls = pf(p, P_LSPACE) * pf(p, P_TEXTSIZE);
@@ -1393,6 +1440,7 @@ typedef struct {
     bool multi_noted;
     gbitmap *bm;
     int unsupported;
+    int last_reason; /* skb_unsupported_reason, -1 none */
     int64_t id;             /* node id, 0 = root screen ctx */
     skia_edge *edges; int n_edges, cap_edges;
     bool flushed;           /* unsupported op: materialized to bitmap, CG from here */
@@ -1431,6 +1479,7 @@ static struct {
     int frame_reason_bits;
     uint64_t cum_skia_only, cum_dual, cum_guard_fb, cum_fallback;
     uint64_t cum_large_bmp, cum_large_uniform, cum_silent_skip;
+    uint64_t cum_large_exposed; /* large exposed draws (cache-hit proof) */
     uint64_t cum_no_sess_suspect;
     uint64_t cum_raster_checked, cum_raster_bad, cum_raster_fail;
     uint64_t cum_guard_timeout, cum_guard_busy; /* W33 有界守卫 */
@@ -1488,6 +1537,19 @@ static struct {
     uint64_t cum_props_updates, cum_node_ends, cum_node_orphan_ends;
     uint64_t cum_compose_pic, cum_compose_bmp, cum_compose_none;
     uint64_t diag_hash_present, node_ends_at_hash, child_upd_at_hash;
+    /* Frozen-varied activity window: a static page churns
+     * presents at 120Hz with no node/props change (Mihon
+     * home: 480 presents, nodeEnds/props flat), then the
+     * first interaction's nodeEnds were counted against
+     * the hash set minutes of presents earlier and the
+     * session latched CPU inline (22fps, freeze stages).
+     * Escalation now needs hash frozen through a sustained
+     * activity window that starts when activity starts. */
+    bool frozen_act_on;
+    uint64_t frozen_act_present, frozen_act_node_ends;
+    uint64_t frozen_act_props, frozen_act_child_upd;
+    uint64_t frozen_last_act_present;
+    uint64_t frozen_last_node_ends, frozen_last_props;
     uint64_t cum_materialize_direct, cum_flush;
     uint64_t cum_diag_submitted, diag_last_seq;
     uint64_t diag_hash, diag_hash_changes, diag_blank_streak;
@@ -1543,6 +1605,7 @@ static void skia_guard_reset(const char *reason, int w, int h)
     SK.presents = 0; SK.candidates = 0;
     SK.cum_skia_only = SK.cum_dual = SK.cum_guard_fb = SK.cum_fallback = 0;
     SK.cum_large_bmp = SK.cum_large_uniform = SK.cum_silent_skip = 0;
+    SK.cum_large_exposed = 0;
     SK.cum_no_sess_suspect = 0;
     SK.cum_raster_checked = SK.cum_raster_bad = SK.cum_raster_fail = 0;
     SK.cum_guard_timeout = SK.cum_guard_busy = 0;
@@ -1564,6 +1627,11 @@ static void skia_guard_reset(const char *reason, int w, int h)
     SK.cum_props_updates = SK.cum_node_ends = SK.cum_node_orphan_ends = 0;
     SK.cum_compose_pic = SK.cum_compose_bmp = SK.cum_compose_none = 0;
     SK.diag_hash_present = SK.node_ends_at_hash = SK.child_upd_at_hash = 0;
+    SK.frozen_act_on = false;
+    SK.frozen_act_present = SK.frozen_act_node_ends = 0;
+    SK.frozen_act_props = SK.frozen_act_child_upd = 0;
+    SK.frozen_last_act_present = 0;
+    SK.frozen_last_node_ends = SK.frozen_last_props = 0;
     SK.cum_materialize_direct = SK.cum_flush = 0;
     SK.cum_diag_submitted = SK.diag_last_seq = 0;
     SK.diag_hash = SK.diag_hash_changes = SK.diag_blank_streak = 0;
@@ -2133,6 +2201,7 @@ static void skia_note(skb_unsupported_reason why)
 {
     if (!SK.cur || !SK.cur->active) return;
     SK.cur->unsupported++;
+    SK.cur->last_reason = (int)why;
     skb_note_unsupported(why);
     /* B1: unsupported 置位即 flush 直调前缀（per-ctx direct_ops
      * 为门）。此前 clipPath gate 失败 / save depth>=256 /
@@ -2147,7 +2216,8 @@ static void skia_ctx_reset(skia_ctx *c)
 {
     c->active = false; c->rec = NULL; c->owner = NULL;
     c->owner_freed = false; c->multi_noted = false; c->bm = NULL;
-    c->unsupported = 0; c->flushed = false; c->direct_ops = 0;
+    c->unsupported = 0; c->last_reason = -1;
+    c->flushed = false; c->direct_ops = 0;
     free(c->edges); c->edges = NULL; c->n_edges = c->cap_edges = 0;
     if (SK.cur == c) { SK.cur = NULL; SK.rec = NULL; }
 }
@@ -2419,7 +2489,10 @@ static void skia_compose_edge(skb_recorder *rec, const skia_edge *e,
          * if the child bitmap itself is direct-stale). */
         gbitmap *bm = skia_nodes[ci].bm;
         bm_materialize(bm);
-        if (bm->sk_exposed) bm_touch(bm);
+        /* exposed: lock/unlock already bump the version;
+         * bumping per draw made the SkImage cache miss
+         * every frame (EhViewer large pages copied ~1.2GB
+         * with zero large hits). */
         skb_bitmap_ref ref = { bm->sk_id, bm->sk_version, bm->w,
                                bm->h, bm->px, (int)bm->stride };
         int32_t q[20]; memset(q, 0, sizeof(q));
@@ -2619,13 +2692,22 @@ static void skia_ctx_flush(skia_ctx *c)
     free(c->edges); c->edges = NULL; c->n_edges = c->cap_edges = 0;
     c->active = false; c->rec = NULL;
     SK.cum_flush++;
-    if (SK.cum_flush == 1 || SK.cum_flush % 120 == 0)
-        tl_log_line("gpu-skia-0e04bc77: flush session=%llu node=%lld "
-                    "flush=%llu (unsupported op, display list "
-                    "materialized to bitmap, CG for the rest)",
+    if (SK.cum_flush == 1 || SK.cum_flush % 60 == 0) {
+        static const char *reason_names[] = {
+            "bitmap", "text", "shader", "shadow", "colorfilter",
+            "hairline", "blend13", "inverse-fill", "direction",
+            "gpu-layer", "multi-canvas", "direct-write",
+            "draw-color-complex", "negative-rect", "depth",
+            "other" };
+        int r = c->last_reason;
+        tl_log_line("gpu-skia-0a894934: flush session=%llu node=%lld "
+                    "flush=%llu reason=%s (unsupported op, display "
+                    "list materialized to bitmap, CG for the rest)",
                     (unsigned long long)SK.session_id,
                     (long long)c->id,
-                    (unsigned long long)SK.cum_flush);
+                    (unsigned long long)SK.cum_flush,
+                    (r >= 0 && r < 16) ? reason_names[r] : "none");
+    }
     if (SK.cur == c) { SK.cur = NULL; SK.rec = NULL; }
 }
 /* B1 gate: flush only a ctx that actually recorded direct-only
@@ -3170,8 +3252,7 @@ bitmap_path:
         }
     }
     /* Bitmap into picture (materializes direct-stale first). */
-    bm_materialize(bm);
-    if (bm->sk_exposed) bm_touch(bm);
+    bm_materialize(bm); /* exposed: see compose path */
     skb_bitmap_ref ref = { bm->sk_id, bm->sk_version, bm->w, bm->h,
                            bm->px, (int)bm->stride };
     int32_t q[20];
@@ -3265,26 +3346,22 @@ static int skia_shader_spec(gcanvas *v, gshader *sh, skb_shader_spec *spec)
         float dx = sh->x1 - sh->x0, dy = sh->y1 - sh->y0;
         float len = sqrtf(dx * dx + dy * dy);
         if (!(len > 1e-3f)) return SKB_UNSUP_SHADER; /* 退化 */
-        if (sh->tile != 0) {
-            /* 主线逐带上限 400（local 坐标 reach 公式同主线）：
-             * 超限主线截断、Skia 全重复。380 保守阈值保留。 */
-            double reach = (lx1 - lx0) + (ly1 - ly0) +
-                           fabs(lx0 - sh->x0) + fabs(ly0 - sh->y0);
-            if (reach / len > 380.0) return SKB_UNSUP_SHADER;
-        }
+        /* repeat/mirror: Skia native tile = Android
+         * semantics; CG fallback band cap differs only
+         * when a later op forces the whole frame to CPU. */
         break;
     }
     case SH_RADIAL:
         if (!(sh->r > 0)) return SKB_UNSUP_SHADER;
-        if (sh->tile != 0) return SKB_UNSUP_SHADER; /* 变对未批准 */
+        /* tile repeat/mirror: Skia native (Android). */
         break;
     case SH_SWEEP:
         break; /* 楔形量化差异 raster 量化，标注变对候选 */
     case SH_BITMAP: {
-        if (sh->tile == 2) return SKB_UNSUP_SHADER; /* mirror 变对 */
+        /* mirror: Skia native tile (Android). */
         if (!sh->snap_px || sh->iw <= 0 || sh->ih <= 0)
             return SKB_UNSUP_SHADER; /* 快照像素缺失 */
-        if (sh->tile != 0) {
+        if (false) { /* CG cell caps no longer gate GPU */
             /* 主线 20000 格上限（local 坐标格数，保守取整）：
              * 超限主线整填不画、Skia 会画。W29 阻断2：主线每轴
              * 格数 ceil((x+W)/iw)-floor(x/iw)+2，分数偏移时可比
@@ -3343,10 +3420,16 @@ static int skia_paint_gate(gcanvas *v, const int32_t *p, int64_t shader,
      * ambiguity the CG path resolves as kCGBlendModeMultiply.
      * Device visual check required, see REPORT-W32). */
     if (p[P_CFMODE] < -1 || p[P_CFMODE] > 17) return SKB_UNSUP_COLORFILTER;
-    if (pf(p, P_SHRAD) > 0) return SKB_UNSUP_SHADOW;
+    /* Shadow: bridge maps to DropShadow image filter (GPU).
+     * Hairline (stroke style, width 0): bridge strokeWidth
+     * 0 is Skia hairline = Android semantics (1 device px;
+     * CG fallback draws 1 user unit). Both previously
+     * flushed the whole frame to CPU raster every frame. */
+    if (pf(p, P_SHRAD) > 0 &&
+        (!isfinite(pf(p, P_SHRAD)) ||
+         !isfinite(pf(p, P_SHDX)) || !isfinite(pf(p, P_SHDY))))
+        return SKB_UNSUP_SHADOW;
     if (p[P_XFER] < 0 || p[P_XFER] > 17) return SKB_UNSUP_OTHER;
-    if (mode != 1 && p[P_STYLE] != 0 && !(pf(p, P_STROKE) > 0))
-        return SKB_UNSUP_HAIRLINE;
     if (&skb_note_supported) {
         if (p[P_CFMODE] >= 0) skb_note_supported(1);
         if (p[P_XFER] == 13) skb_note_supported(0);
@@ -3376,13 +3459,39 @@ static void skia_shadow_bitmap(gcanvas *v, gbitmap *b, const float *src,
 {
     int g = skia_paint_gate(v, q, 0, NULL, 1);
     if (g >= 0) { skia_note((skb_unsupported_reason)g); return; }
-    if (src && (src[0] < 0 || src[1] < 0 || src[2] > b->w ||
-                src[3] > b->h || src[2] <= src[0] || src[3] <= src[1])) {
-        skia_note(SKB_UNSUP_BITMAP);
-        return;
+    float src_clamped[4], dst_clamped[4];
+    if (src && dst) {
+        /* Src partly outside the bitmap: clamp src and
+         * shrink dst proportionally (same pixels the CG
+         * crop-then-stretch path shows), record on GPU
+         * instead of flushing the frame. Fully outside or
+         * empty src draws nothing, as Android. */
+        float sw = src[2] - src[0], sh = src[3] - src[1];
+        if (!(sw > 0) || !(sh > 0)) return;
+        float cl = fmaxf(src[0], 0), ct = fmaxf(src[1], 0);
+        float cr = fminf(src[2], (float)b->w);
+        float cb = fminf(src[3], (float)b->h);
+        if (cr <= cl || cb <= ct) return;
+        src_clamped[0] = cl; src_clamped[1] = ct;
+        src_clamped[2] = cr; src_clamped[3] = cb;
+        dst_clamped[0] = dst[0] + (dst[2] - dst[0])
+            * (cl - src[0]) / sw;
+        dst_clamped[2] = dst[0] + (dst[2] - dst[0])
+            * (cr - src[0]) / sw;
+        dst_clamped[1] = dst[1] + (dst[3] - dst[1])
+            * (ct - src[1]) / sh;
+        dst_clamped[3] = dst[1] + (dst[3] - dst[1])
+            * (cb - src[1]) / sh;
+        src = src_clamped;
+        dst = dst_clamped;
     }
     bm_materialize(b);
-    if (b->sk_exposed) bm_touch(b); /* 指针持有者可随时改写 */
+    /* exposed (lockPixels): lock and unlock both bump the
+     * version, so pixels are stable between them; the old
+     * per-draw bump defeated the bitmap cache for every
+     * native-decoded large page (copy every frame). */
+    if (b->sk_exposed && (int64_t)b->w * b->h * 4 > (2ll << 20))
+        SK.cum_large_exposed++;
     skb_bitmap_ref ref = { b->sk_id, b->sk_version, b->w, b->h,
                            b->px, (int)b->stride };
     if (matrix) {
@@ -3504,7 +3613,13 @@ static int skia_path_gate(const float *f, int n, int fill_type)
 }
 static bool skia_rect_ok(float l, float t, float r, float b)
 {
-    if (r < l || b < t) { skia_note(SKB_UNSUP_NEGATIVE_RECT); return false; }
+    /* Empty/inverted rect: Skia drawRect is a no-op, same
+     * as Android/CG. Only non-finite stays unsupported. */
+    if (!isfinite(l) || !isfinite(t) ||
+        !isfinite(r) || !isfinite(b)) {
+        skia_note(SKB_UNSUP_NEGATIVE_RECT);
+        return false;
+    }
     return true;
 }
 
@@ -3552,7 +3667,36 @@ static void skia_diag_poll(uint64_t seq)
         SK.diag_hash_present = SK.presents;
         SK.node_ends_at_hash = SK.cum_node_ends;
         SK.child_upd_at_hash = SK.cum_child_updated;
+        SK.frozen_act_on = false;
     }
+    /* Track the activity window (see field comment):
+     * activity = node recordings or props updates since
+     * the last diag. A quiet gap over 90 presents ends
+     * the window; the next interaction starts a fresh
+     * one instead of inheriting static churn presents. */
+    if (gs.distinct_q > 2) {
+        bool activity_now =
+            SK.cum_node_ends != SK.frozen_last_node_ends ||
+            SK.cum_props_updates != SK.frozen_last_props;
+        if (activity_now) {
+            if (!SK.frozen_act_on) {
+                SK.frozen_act_on = true;
+                SK.frozen_act_present = SK.presents;
+                SK.frozen_act_node_ends =
+                    SK.frozen_last_node_ends;
+                SK.frozen_act_props = SK.frozen_last_props;
+                SK.frozen_act_child_upd =
+                    SK.cum_child_updated;
+            }
+            SK.frozen_last_act_present = SK.presents;
+        } else if (SK.frozen_act_on &&
+                   SK.presents -
+                       SK.frozen_last_act_present > 90) {
+            SK.frozen_act_on = false;
+        }
+    }
+    SK.frozen_last_node_ends = SK.cum_node_ends;
+    SK.frozen_last_props = SK.cum_props_updates;
     if (gs.distinct_q > 2) {
         SK.diag_had_varied = true;
         SK.diag_blank_streak = 0;
@@ -3565,7 +3709,7 @@ static void skia_diag_poll(uint64_t seq)
             SK.grey_first_compose_none = SK.cum_compose_none;
             if (SK.diag_had_varied && SK.presents >= 60 &&
                 !SK.escalated)
-                tl_log_line("gpu-skia-0e04bc77: grey-suspect session=%llu "
+                tl_log_line("gpu-skia-0a894934: grey-suspect session=%llu "
                             "present=%llu seq=%llu diagDistinct=%d "
                             "diagHash=%llx composeNone=%llu "
                             "nodeEnds=%llu childUpdated=%llu "
@@ -3588,13 +3732,16 @@ static void skia_diag_poll(uint64_t seq)
             SK.max_blank_streak = SK.blank_streak;
         SK.diag_urgent = true; /* diag every present until varied */
     }
-    /* W37 frozen-varied escalation (unchanged): varied but
-     * frozen hash, nodes recording, no child update resolved. */
+    /* Frozen-varied escalation: varied but hash frozen
+     * through a sustained activity window (150 presents
+     * of node recording since activity started, no child
+     * update resolved). Static churn presents before the
+     * window do not count (Mihon false latch). */
     bool frozen_varied = !SK.escalated && SK.diag_hash != 0 &&
-        gs.distinct_q > 2 && SK.presents >= 180 &&
-        SK.presents - SK.diag_hash_present >= 150 &&
-        SK.cum_node_ends - SK.node_ends_at_hash >= 60 &&
-        SK.cum_child_updated == SK.child_upd_at_hash;
+        gs.distinct_q > 2 && SK.frozen_act_on &&
+        SK.presents - SK.frozen_act_present >= 150 &&
+        SK.cum_node_ends - SK.frozen_act_node_ends >= 60 &&
+        SK.cum_child_updated == SK.frozen_act_child_upd;
     /* W38 grey recovery: W37 ended present=180 diagDistinct=1
      * diagNonDom=0 greyStreak=1, Moss saw grey, and the old
      * 4-blank rule (~120 presents at diag/30) never fired.
@@ -3620,11 +3767,13 @@ static void skia_diag_poll(uint64_t seq)
             skb_session_latch_fallback(SKB_LATCH_WATCHDOG);
         }
         tl_gpu_comp_set_enabled(false);
-        tl_log_line("gpu-skia-0e04bc77: escalate cpu-inline session=%llu "
+        tl_log_line("gpu-skia-0a894934: escalate cpu-inline session=%llu "
                     "seq=%llu reason=%s greyStreak=%llu "
                     "recoveries=%llu diagDistinct=%d diagHash=%llx "
                     "hashChanges=%llu childUpdated=%llu "
                     "nodeEnds=%llu composeNone=%llu "
+                    "actPresent=%llu actNodeEnds=%llu "
+                    "propsUpdates=%llu "
                     "(skia/gpu-comp off this session, Compose "
                     "inline CPU drawing)",
                     (unsigned long long)SK.session_id,
@@ -3638,7 +3787,10 @@ static void skia_diag_poll(uint64_t seq)
                     (unsigned long long)SK.diag_hash_changes,
                     (unsigned long long)SK.cum_child_updated,
                     (unsigned long long)SK.cum_node_ends,
-                    (unsigned long long)SK.cum_compose_none);
+                    (unsigned long long)SK.cum_compose_none,
+                    (unsigned long long)SK.frozen_act_present,
+                    (unsigned long long)SK.frozen_act_node_ends,
+                    (unsigned long long)SK.cum_props_updates);
     }
 }
 /* W36 present: compose the display list (child references
@@ -3767,11 +3919,12 @@ static bool skia_present_decide(gbitmap *b, uint64_t seq)
     /* W43: legacy diag lines every 240 (was 60): formatting
      * ~6 long lines on the Java thread every 60 presents is
      * frame-path log IO; w43 milestone below stays every 60. */
-    if (SK.presents == 1 || SK.presents % 240 == 0) {
+    if (SK.presents == 1 || SK.presents == 30 ||
+        SK.presents % 240 == 0) {
         char buf[2560];
         skb_format_diag(buf, sizeof(buf));
         tl_log_line("%s", buf);
-        tl_log_line("gpu-skia: session=%llu present=%llu candidates=%llu rasterChecked=%llu rasterBad=%llu rasterFail=%llu rasterAvgUs=%lld skiaOnlyFrames=%llu dualRecordFrames=%llu fallbackFrames=%llu guardFallback=%llu healthyStreak=%d largeBmp=%llu largeUniform=%llu silentSkip=%llu noSessSuspect=%llu frameNodePic=%d frameNodeBmp=%d frameLargeBmp=%d frameNoSess=%d frameNoSessSuspect=%d reasonBits=%d",
+        tl_log_line("gpu-skia: session=%llu present=%llu candidates=%llu rasterChecked=%llu rasterBad=%llu rasterFail=%llu rasterAvgUs=%lld skiaOnlyFrames=%llu dualRecordFrames=%llu fallbackFrames=%llu guardFallback=%llu healthyStreak=%d largeBmp=%llu largeExposed=%llu largeUniform=%llu silentSkip=%llu noSessSuspect=%llu frameNodePic=%d frameNodeBmp=%d frameLargeBmp=%d frameNoSess=%d frameNoSessSuspect=%d reasonBits=%d",
                     (unsigned long long)SK.session_id,
                     (unsigned long long)SK.presents,
                     (unsigned long long)SK.candidates,
@@ -3788,6 +3941,7 @@ static bool skia_present_decide(gbitmap *b, uint64_t seq)
                     (unsigned long long)SK.cum_guard_fb,
                     SK.healthy_streak,
                     (unsigned long long)SK.cum_large_bmp,
+                    (unsigned long long)SK.cum_large_exposed,
                     (unsigned long long)SK.cum_large_uniform,
                     (unsigned long long)SK.cum_silent_skip,
                     (unsigned long long)SK.cum_no_sess_suspect,
@@ -3892,8 +4046,9 @@ static bool skia_present_decide(gbitmap *b, uint64_t seq)
                       skb_guard_last_stats(&gs);
         unsigned long w47_swaps = 0;
         tl_gl_stage_snapshot(NULL, NULL, &w47_swaps);
-        tl_log_line("gpu-skia-0e04bc77: session=%llu present=%llu seq=%llu "
-                    "directFrames=%llu directOps=%llu childRefs=%llu "
+        tl_log_line("gpu-skia-0a894934: session=%llu present=%llu seq=%llu "
+                    "directFrames=%llu gpuSharePct=%.1f "
+                    "cpuFrames=%llu directOps=%llu childRefs=%llu "
                     "childUpdated=%llu childGenUpdated=%llu "
                     "childPropsUpdated=%llu edgeDyn=%llu "
                     "propsUpdates=%llu nodeEnds=%llu "
@@ -3919,6 +4074,13 @@ static bool skia_present_decide(gbitmap *b, uint64_t seq)
                     (unsigned long long)SK.presents,
                     (unsigned long long)seq,
                     (unsigned long long)SK.cum_direct_frames,
+                    SK.presents ? 100.0 *
+                        (double)SK.cum_direct_frames /
+                        (double)SK.presents : 0,
+                    (unsigned long long)(SK.presents >
+                        SK.cum_direct_frames
+                        ? SK.presents - SK.cum_direct_frames
+                        : 0),
                     (unsigned long long)SK.cum_direct_ops,
                     (unsigned long long)SK.cum_child_refs,
                     (unsigned long long)SK.cum_child_updated,
@@ -4197,7 +4359,7 @@ NAT(G_bmCopy)
 /* ---- Canvas */
 NAT(G_cvNew) { (void)self; gbitmap *b = H(gbitmap, 0); *ret = J(b ? (int64_t)(uintptr_t)cv_new(b) : 0); return true; }
 NAT(G_cvFree) { (void)self; (void)ret; skia_shadow_canvas_free(H(gcanvas, 0)); if (H(gcanvas, 0)) bm_touch(H(gcanvas, 0)->bm); cv_free(H(gcanvas, 0)); return true; }
-NAT(G_cvSave) { (void)self; int64_t gpu_t0 = gpu_count_now_ns(); gcanvas *v = H(gcanvas, 0); if (skia_shadow_canvas(v)) { if (v->depth >= 256) skia_note(SKB_UNSUP_DEPTH); if (SK.rec) skb_rec_save(SK.rec); } /* B1: note may flush prefix, SK.rec=NULL, CG save below still runs */
+NAT(G_cvSave) { (void)self; int64_t gpu_t0 = gpu_count_now_ns(); gcanvas *v = H(gcanvas, 0); if (skia_shadow_canvas(v)) { if (SK.rec) skb_rec_save(SK.rec); } /* B1: note may flush prefix, SK.rec=NULL, CG save below still runs */
     *ret = Ii(v ? cv_save(v, false, 1, CGRectNull) : 1); gpu_count_add_category(GPU_CAT_MISC, gpu_t0); return true; }
 /* (long, l, t, r, b, int alpha) */
 NAT(G_cvSaveLayer)
@@ -4357,8 +4519,8 @@ NAT(G_cvDrawColor)
     int dc_before = dc ? dc->unsupported : 0;
     if (dc) {
         if (mode < 0 || mode > 17) skia_note(SKB_UNSUP_OTHER);
-        else if (v->clip_complex) skia_note(SKB_UNSUP_DRAW_COLOR_COMPLEX);
-        else { if (mode == 13 && &skb_note_supported) skb_note_supported(0);
+        else { /* clip (rect/path/difference) is recorded;
+                  drawColor respects it on GPU */ if (mode == 13 && &skb_note_supported) skb_note_supported(0);
                skb_rec_draw_color(SK.rec, color, mode); }
     }
     bm_touch(v->bm); /* W27 */
@@ -5368,6 +5530,8 @@ static struct {
      * upload; a small change (spinner, caret, one row) copies and uploads
      * only its band instead of the whole 1320x2868 frame. */
     int band_y0, band_y1;
+    int last_band_rows; /* scroll: skip row diff, copy full */
+    int skip_streak;    /* re-measure band every 30 frames */
     uint64_t seq;                   /* 本 CPU 帧的 present 序号（与 GPU 帧同计数器） */
     atomic_bool fresh;
     atomic_bool any;
@@ -5427,12 +5591,16 @@ NAT(G_present)
         atomic_store(&S.any, false); atomic_store(&S.fresh, true); return present_ret(true);
     }
     int64_t t0 = perf_now_ns();
+    /* gpu-cat window clock is mach_absolute_time based;
+     * present_ns must use the same clock or the category
+     * denominator is garbage (windowMs huge, shares 0). */
+    int64_t gt0 = gpu_count_now_ns();
     /* W28：Skia 完整帧发布上屏则抑制本帧 gpu-comp/CPU 发布
      * （留底条目丢弃不重构，S.px/ov 纹理保持上一 CPU 帧同步，
      * 后续 CPU 帧 band diff 仍正确）；否则原路径不变。 */
     if (skia_present_decide(b, seq)) {
         gpu_comp_discard_frame_for_skia(b);
-        gpu_count_present(b->w, b->h, 0, t0);
+        gpu_count_present(b->w, b->h, 0, gt0);
         atomic_store(&S.any, true);
         return present_ret(true);
     }
@@ -5444,7 +5612,7 @@ NAT(G_present)
     /* W36: direct frame materialized to the screen bitmap has no
      * gpu-comp segments; present it via the CPU copy path. */
     if (!SK.fallback_cpu_once && gpu_comp_present(b, &band_rows, seq)) {
-        gpu_count_present(b->w, b->h, band_rows, t0);
+        gpu_count_present(b->w, b->h, band_rows, gt0);
         atomic_store(&S.any, true);
         /* 不置 S.fresh：基础纹理不是本帧，GL 走 gpu 帧取帧路径 */
         static uint64_t g_frames, g_band_rows;
@@ -5464,7 +5632,24 @@ NAT(G_present)
     }
     bm_materialize(b); /* W24: CPU 帧拷贝读像素，先真写懒 erase */
     pthread_mutex_lock(&S.lock);
-    if (S.w != b->w || S.h != b->h || !S.px || b->stride != (size_t)b->w * 4) {
+    if (S.px && S.w == b->w && S.h == b->h &&
+        b->stride == (size_t)b->w * 4 &&
+        S.last_band_rows > b->h / 3 && S.skip_streak < 30) {
+        /* Scrolling: row-diff memcmp of the whole frame plus
+         * band memcpy moves more bytes on the Java main
+         * thread than one full memcpy (band was >1/3 of the
+         * frame). Copy full, upload full; content identical. */
+        memcpy(S.px, b->px, b->stride * (size_t)b->h);
+        S.band_y0 = 0; S.band_y1 = b->h;
+        full = true;
+        band_rows = b->h;
+        S.skip_streak++;
+        static uint64_t skip_diff;
+        skip_diff++;
+        if (skip_diff % 240 == 0)
+            tl_log_line("perf: present-skipdiff %llu frames src=0a894934",
+                        (unsigned long long)skip_diff);
+    } else if (S.w != b->w || S.h != b->h || !S.px || b->stride != (size_t)b->w * 4) {
         /* First frame, a resize, or an unexpected stride: whole frame. */
         if (S.w != b->w || S.h != b->h || !S.px) {
             free(S.px);
@@ -5506,10 +5691,15 @@ NAT(G_present)
         }
     }
     S.seq = seq;
+    if (!full || S.skip_streak >= 30) {
+        /* diff-measured band (or full for resize): trust it */
+        S.last_band_rows = band_rows;
+        S.skip_streak = 0;
+    }
     pthread_mutex_unlock(&S.lock);
     /* W20: frame boundary for GPU route counting; t0 is present entry,
      * so present diff/copy itself stays out of the raster window. */
-    gpu_count_present(b->w, b->h, band_rows, t0);
+    gpu_count_present(b->w, b->h, band_rows, gt0);
     atomic_store(&S.any, true);
     atomic_store(&S.fresh, true);
     /* W18 perf: where the frame time goes, from the device log. Present
